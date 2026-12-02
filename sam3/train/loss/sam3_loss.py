@@ -3,6 +3,7 @@
 # pyre-unsafe
 
 import torch
+import sam3.compat
 from sam3.model.model_misc import SAM3Output
 from sam3.train.utils.distributed import get_world_size
 
@@ -15,7 +16,7 @@ class DummyLoss(torch.nn.Module):
     def __init__(
         self,
         core_loss_key: str = CORE_LOSS_KEY,
-        device: str = "cuda",
+        device: str = sam3.compat.get_device(),
         **kwargs,
     ):
         super().__init__()
