@@ -1,0 +1,89 @@
+syntax = "proto3";
+
+package sam3;
+
+service SAM3Service {
+  rpc Detect(DetectRequest) returns (DetectResponse);
+  rpc Segment(SegmentRequest) returns (SegmentResponse);
+  rpc Health(HealthRequest) returns (HealthResponse);
+}
+
+// 统一错误信息：客户端先检查 code == 0 再取结果
+message ErrorInfo {
+  int32 code = 1;      // 错误码 (0=成功, 见错误码表)
+  string reason = 2;   // 客户化错误描述，例如 "image decode failed"
+  string detail = 3;   // 内部详细错误（调试用，可能包含 traceback 摘要）
+}
+
+message DetectRequest {
+  bytes image = 1;
+  repeated string prompts = 2;
+  // score_threshold: per-class 阈值从配置文件读取
+  // nms_iou: 固定 0.5
+  // max_dets: 固定 100
+}
+
+message Detection {
+  string prompt = 1;
+  int32 label = 2;
+  float score = 3;
+  float x1 = 4;
+  float y1 = 5;
+  float x2 = 6;
+  float y2 = 7;
+  float mask_score = 8;
+  bytes mask_data = 9;     // 二值 mask (uint8 0/255), 展平 [mask_height * mask_width]
+  int32 mask_width = 10;   // mask 宽度
+  int32 mask_height = 11;  // mask 高度
+  string class_zh = 12;    // 业务字段: 中文显示名 (英文 prompt 对应中文, 查不到回退英文)
+  string mask_rle = 13;    // 业务字段: COCO RLE counts (pycocotools 格式, 已解码为 str)
+  int32 mask_rle_h = 14;   // 业务字段: RLE mask 高度
+  int32 mask_rle_w = 15;   // 业务字段: RLE mask 宽度
+}
+
+message DetectResponse {
+  repeated Detection detections = 1;
+  int32 image_width = 2;
+  int32 image_height = 3;
+  double infer_ms = 4;
+  string status = 5;       // "ok" | "error" (兼容旧字段)
+  string message = 6;      // error 时为客户化 reason (兼容旧字段)
+  ErrorInfo error = 7;     // 统一错误信息 (推荐使用)
+}
+
+message SegmentRequest {
+  bytes image = 1;
+  repeated string prompts = 2;
+  double score_threshold = 3;
+  double nms_iou = 4;
+}
+
+message Mask {
+  int32 width = 1;
+  int32 height = 2;
+  bytes data = 3;
+  string prompt = 4;
+  float score = 5;
+}
+
+message SegmentResponse {
+  repeated Mask masks = 1;
+  int32 image_width = 2;
+  int32 image_height = 3;
+  double infer_ms = 4;
+  string status = 5;       // "ok" | "error" (兼容旧字段)
+  string message = 6;      // error 时为客户化 reason (兼容旧字段)
+  ErrorInfo error = 7;     // 统一错误信息 (推荐使用)
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+  string model = 2;
+  string lora = 3;
+  int32 device_id = 4;
+  int64 uptime_s = 5;
+  int64 total_requests = 6;
+  int64 error_requests = 7;
+}
