@@ -1,0 +1,166 @@
+# SAM3 LoRA Training Configuration — NPU (Ascend) 版
+# ============================================================================
+# 本文件以 GPU 侧 full_lora_config.yaml 为基线逐项对齐，超参数值与 GPU 完全一致。
+# 与 GPU 版的差异**只有 NPU 环境相关项**（不影响训练数值语义）：
+#   1. mixed_precision: "fp32"   —— 【保留差异 1】NPU 上 CANN 的 bf16 算子溢出成 NaN
+#   2. max_queries_per_trunk     —— 【保留差异 2】分 trunk 防 OOM（NPU 专有键）
+#   3. 路径类：checkpoint_path / data_dir / output_dir / hardware.device
+#   4. empty_cache_each_step     —— 仅影响显存碎片与速度，不影响训练数值
+#
+# 负样本机制：本文件按"从零训练：无负样本，先学会识别，再学会拒绝"的阶段化策略配置——
+# 训练集关闭负样本（include_negatives=false），验证集保留负样本（include_negatives_on_val=true）。
+# 训练时数据集不再为缺席类生成 object_ids=[] 的负 query，presence/forbid（拒绝）损失
+# 因无负样本作用对象而自然失效，仅训练识别能力；验证集保留负样本 query，
+# val 指标可覆盖"拒绝/不误检"维度（验证不产生梯度，不影响训练数值语义）。
+# 待识别能力收敛后，将 include_negatives 改回 true 进入"拒绝学习"训练阶段。
+# 其余负样本超参仍走 neg_query_sampling.parse_negatives_config 的代码默认值，
+# 重新开启时无需逐项配置，与 GPU 侧行为逐位一致：
+#   num_negatives_per_image=3, max_queries_per_image=48,
+#   hard_negative_boost=5.0, always_priority_boost=1.0, force_confuse_peers=True,
+#   forbid_loss_weight=10.0, forbid_iou_threshold=0.5, forbid_score_threshold=0.15
+# ============================================================================
+
+# Model settings
+model:
+  name: "facebook/sam3"
+  cache_dir: null
+  # NPU 服务器上的 sam3.pt 预训练权重路径（GPU 侧为 null，走 env/脚本兜底）
+  checkpoint_path: "/root/sam3_config/models/sam3.pt"
+
+# LoRA settings
+lora:
+  rank: 32
+  alpha: 64
+  dropout: 0.1               # 与 GPU 一致（NPU 旧版曾用 0.2）
+
+  # Target modules for SAM3 architecture
+  # VISION BACKBONE (ViT-style):  qkv / proj / fc1 / fc2
+  # LANGUAGE BACKBONE (CLIP-style): q_proj / k_proj / v_proj / out_proj / c_fc / c_proj
+  # TRANSFORMER ENCODER/DECODER:  q_proj / k_proj / v_proj / out_proj / linear1 / linear2
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "out_proj"
+    - "qkv"
+    - "proj"
+    - "fc1"
+    - "fc2"
+    - "c_fc"
+    - "c_proj"
+    - "linear1"
+    - "linear2"
+
+  # Apply LoRA to ALL components for maximum adaptation（与 GPU 一致）
+  apply_to_vision_encoder: true
+  apply_to_text_encoder: true
+  apply_to_geometry_encoder: true
+  apply_to_detr_encoder: true
+  apply_to_detr_decoder: true
+  apply_to_mask_decoder: true
+
+# Training settings
+training:
+  # NPU 服务器数据集根目录（需包含 train/ 与可选 valid/）
+  data_dir: "/workspace/data/custom_dataset"
+  # Continue from a previous LoRA .pt (CLI --resume-lora overrides this). Use null for fresh LoRA.
+  resume_lora: null
+
+  batch_size: 1
+  num_workers: 2             # 与 GPU 一致；若容器 /dev/shm 受限导致 worker 崩溃可降回 0
+
+  # Input square size (multiple of 16). Lower => much less memory (OOM -> try 896, 768).
+  image_resolution: 1008
+
+  # 每步释放缓存：只影响 NPU 显存碎片与速度，不改变任何训练数值。
+  # 长时训练出现碎片化 OOM 时保持 true；若吞吐优先可改 false（GPU 侧为 false）。
+  empty_cache_each_step: true
+
+  # 验证用 train 模式 + no_grad（loss 与训练同尺度）；代码默认即 true，此处显式写出
+  val_loss_use_train_forward: true
+
+  learning_rate: 5e-5        # 与 GPU 一致（NPU 旧版曾降到 1e-5）
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 1e-8
+  max_grad_norm: 1.0         # Set 0 to disable clipping
+
+  # 12 → 20：延长训练轮数以适配续训数据；cosine 调度周期同步扩展到 20 轮。
+  #         单卡 total_optimizer_steps = 20×208=4160
+  #         （steps_per_epoch = ceil(1658 / grad_accum 8) = 208），warmup 100 步占比由 4% 降到约 2.4%。
+  num_epochs: 20
+  warmup_steps: 100
+  lr_scheduler: "cosine"
+
+  logging_steps: 10
+  eval_steps: 100
+  save_steps: 100
+  # 以上 4 键 + save_total_limit 均为死配置：train_sam3_lora_npu.py 全文 0 引用，
+  # 既不会按 step 触发验证/保存，也不会自动清理快照（磁盘估算见下方 save_epochs）
+  save_total_limit: 5
+
+  # 逐轮里程碑快照（1-based）：每 2 轮存一次，便于逐个 epoch_N_lora_weights.pt 离线跑 golden 选峰值。
+  # 依据：脚本内建 best 判据（3-MA val_loss）与 golden 实测结论相反，不可信；
+  #       且 presence_dec_acc 与匹配 IoU 的峰值常出现在不同 epoch，单看日志无法定论。
+  # 附带收益：ep2 的快照可直接验证 geofix 是否压住 geometry pool 的 inf 梯度——
+  #          V10 无 freeze_vision_encoder 开关，vision LoRA 天然参与训练，geofix 是必需项。
+  # 磁盘：可训练参数约 35.77M（rank 32/alpha 64，与 V8 解冻版同量），单快照 fp32 ≈143MB，
+  #       10 个 ≈1.4GB；若早停提前触发（未配 early_stopping_patience，脚本默认 8）则相应减少。
+  save_epochs: [2, 4, 6, 8, 10, 12, 14, 16, 18, 20]
+
+  # 【NPU 保留差异 1】FP32 纯精度训练：NPU bf16 下 CANN 算子溢出导致 NaN。
+  # 训练脚本对非 cuda 设备强制走 FP32，此键在 NPU 上仅作声明与日志用途。
+  mixed_precision: "fp32"
+  # 全局种子：单卡路径保持历史行为（脚本不消费该键，不播种）；
+  # 多卡(DDP)路径必须消费——rank r 以 seed+r 播种 dropout 等 per-rank 随机流，
+  # DistributedSampler 的 shuffle 也用该 seed，保证多卡跑批可复现。
+  seed: 42
+  gradient_accumulation_steps: 8   # 与 GPU 一致：有效 batch = 1 × 8 = 8
+
+  # 多卡一致性开关（默认 true）：DDP 下自动把 gradient_accumulation_steps ÷ world_size
+  # （8 卡以内：2卡→4、4卡→2、8卡→1），使 有效 batch / 每 epoch optimizer step 数 /
+  # warmup+cosine 调度轴与单卡完全一致，仅数据并行加速；训练效果与单卡基线可比。
+  # 设 false 则保留"扩 batch"语义（有效 batch = 1×8×world_size），需自行按线性缩放调 lr。
+  # 注意：grad_accum 应配成 world_size 的整数倍，否则脚本按最大因子折算并告警。
+  ddp_keep_effective_batch: true
+
+  # 【NPU 保留差异 2】分 trunk 防 OOM（NPU 专有键，GPU 侧无此键）
+  # 单图 query 总数（正类 + 负类）超过该值时，把 query 列表切成多个 trunk，
+  # 每个 trunk 作为一个虚拟 datapoint 单独前向；图像与标注仍完整加载，
+  # 负采样口径（候选池/权重/随机种子/顺序）与 GPU 完全一致。
+  # 0 = 关闭拆分（此时数据集行为与 GPU 版逐条等价）。
+  # 16 类数据下 n_pos ≤ 16、K = 3，总数 ≤ 19 < 24，正常情况下不会触发拆分，
+  # 该配置只作为长尾多图/长清单场景的保险。
+  max_queries_per_trunk: 20
+
+  # ===== 负样本学习开关（neg_query_sampling.parse_negatives_config 从本 training 节点读取）=====
+  # 从零训练阶段【训练关负样本、验证开负样本】：先学会识别，再学会拒绝。
+  # include_negatives=false：训练集不为缺席类生成 object_ids=[] 的负 query，
+  #   presence/forbid（拒绝）损失因无负样本对象自然失效，仅训练识别能力。
+  # include_negatives_on_val=true：验证集保留负样本 query，val 指标可评估"不误检/拒绝"能力；
+  #   验证走 no_grad，不产生梯度，不影响"无负样本训练"的数值语义。
+  # 后续进入"拒绝学习"阶段时把 include_negatives 改回 true（其余超参走代码默认值）。
+  # 注意：这两个键必须直接写在 training: 下（脚本 tcfg=config["training"] 直读），
+  # 不要嵌套到 negatives: 子节点（那是 sam3/train 官方管线的格式，本脚本不识别）。
+  include_negatives: false
+  include_negatives_on_val: true
+
+output:
+  # 独立于 V8 的 lora_out：权重快照文件名（last/best/epoch_N）不含 run 标识，
+  # 与 V8 共用目录会互相覆盖，无法做 GPU 复刻对比
+  output_dir: "/workspace/data/train_logs/lora_out_example"
+  logging_dir: "/workspace/data/train_logs/lora_logs"
+  save_lora_only: true
+  push_to_hub: false
+  hub_model_id: null
+
+evaluation:
+  metric: "iou"
+  save_predictions: false
+  compute_metrics_during_training: true
+
+hardware:
+  device: "npu"
+  dataloader_pin_memory: true
+  use_compile: false

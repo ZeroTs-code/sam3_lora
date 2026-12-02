@@ -1,0 +1,107 @@
+# SAM3 LoRA 续训配置 — B/C 臂专用（低 LR 精调，修复"满血重启"病灶）
+# ============================================================================
+# 与 full_lora_npu.yaml 的差异**只有续训调度相关项**，模型/LoRA/负采样口径不变：
+#   1. learning_rate: 5e-5 → 1e-5   —— 两次续训(1620/1821)证明满血 LR 把已收敛模型踢出盆地
+#   2. warmup_steps: 100 → 0        —— 权重已收敛，无需 warmup；避免前 100 步再扰动
+#   3. num_epochs: 20 → 4           —— 短轮数精调；cosine 周期同步缩短（4 轮内缓降）
+#   4. save_epochs: 每轮都存        —— 逐 epoch 离线跑 golden 选峰值（脚本内建 best 判据不可信）
+#   5. early_stopping_patience: 8 → 2 —— 短轮数下 3-MA val loss 连续 2 轮不降即停
+#   6. output_dir 独立              —— 避免覆盖 A 臂产物
+#
+# 对比实验矩阵（同起点 e8、同验证、同阈值，只变一个因子）：
+#   A（已完成）: dataset_continue + 5e-5 满血重启     → 已证明失败(val loss e2 后恶化)
+#   B: dataset_continue + 本配置（低 LR 全量续训）
+#      --resume-lora .../lora_out_example_1card/epoch_8_lora_weights.pt
+#      --data-dir /workspace/data/custom_dataset/dataset_continue
+#   C: dataset_newonly + 本配置（只训 840 张真正新增图）
+#      --resume-lora 同上
+#      --data-dir /workspace/data/custom_dataset/dataset_newonly
+# ============================================================================
+
+# Model settings
+model:
+  name: "facebook/sam3"
+  cache_dir: null
+  checkpoint_path: "/root/sam3_config/models/sam3.pt"
+
+# LoRA settings（与基线完全一致，resume 权重才能对上）
+lora:
+  rank: 32
+  alpha: 64
+  dropout: 0.1
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "out_proj"
+    - "qkv"
+    - "proj"
+    - "fc1"
+    - "fc2"
+    - "c_fc"
+    - "c_proj"
+    - "linear1"
+    - "linear2"
+  apply_to_vision_encoder: true
+  apply_to_text_encoder: true
+  apply_to_geometry_encoder: true
+  apply_to_detr_encoder: true
+  apply_to_detr_decoder: true
+  apply_to_mask_decoder: true
+
+# Training settings
+training:
+  data_dir: "/workspace/data/custom_dataset/dataset_continue"
+  resume_lora: null
+
+  batch_size: 1
+  num_workers: 2
+  image_resolution: 1008
+  empty_cache_each_step: true
+  val_loss_use_train_forward: true
+
+  learning_rate: 1e-5        # 【差异 1】低 LR 精调，不再满血重启
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 1e-8
+  max_grad_norm: 1.0
+
+  num_epochs: 4              # 【差异 3】短轮数
+  warmup_steps: 0            # 【差异 2】已收敛权重无需 warmup
+  lr_scheduler: "cosine"
+
+  logging_steps: 10
+  eval_steps: 100
+  save_steps: 100
+  save_total_limit: 5
+
+  # 【差异 4】每轮都存快照，golden 逐轮评测选峰值
+  save_epochs: [1, 2, 3, 4]
+
+  # 【差异 5】短轮数下收紧早停
+  early_stopping_patience: 2
+
+  mixed_precision: "fp32"
+  seed: 42
+  gradient_accumulation_steps: 8   # 4 卡 DDP 下自动 ÷4=2，有效 batch=8 与基线一致
+  ddp_keep_effective_batch: true
+  max_queries_per_trunk: 20
+
+output:
+  # 【差异 6】独立输出目录（B/C 臂跑前按臂改名或用不同 output_dir 避免互相覆盖）
+  output_dir: "/workspace/data/train_logs/lora_out_finetune_example"
+  logging_dir: "/workspace/data/train_logs/lora_logs"
+  save_lora_only: true
+  push_to_hub: false
+  hub_model_id: null
+
+evaluation:
+  metric: "iou"
+  save_predictions: false
+  compute_metrics_during_training: true
+
+hardware:
+  device: "npu"
+  dataloader_pin_memory: true
+  use_compile: false

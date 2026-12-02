@@ -1,0 +1,140 @@
+# SAM3 LoRA 续训配置 — NPU (Ascend) 流水线并行(PP) 版
+# ============================================================================
+# 超参基线 = full_lora_npu_finetune.yaml，逐项一致，**只多一个 pipeline 块**，
+# 以及独立的 output_dir（权重文件名 last/best/epoch_N 不含 run 标识，共用目录会互相覆盖）。
+#
+# 流水线并行(PP)是什么：
+#   单进程内把 SAM3 子模块按 stage 切到不同 NPU（不是 DDP 数据并行，不是多进程）。
+#   2 卡切分：NPU0 = backbone + geometry_encoder + transformer.encoder；
+#             NPU1 = transformer.decoder + bbox_embed + matcher
+#                    + (segmentation_head) + matching/loss。
+#   4 卡切分：backbone / _encode_prompt / _run_encoder / decoder+loss 各占一卡。
+#   stage 边界用 .to() 传张量，反向由 sam3_pipeline._CrossDeviceCopy 把梯度搬回源卡
+#   （NPU 原生 .to() 的 CopyBackward 不跨物理设备传梯度）。
+#
+# 启动方式（PP 与 torchrun 互斥，脚本会在 WORLD_SIZE>1 时直接报错退出）：
+#   cd /root/sam3   # 仓库根，与 README_TRAIN.md 口径一致
+#   python3.11 examples/training_pp/train_sam3_lora_npu.py \
+#     --config examples/configs/full_lora_npu_pp.yaml
+#   # 默认不传 --pipeline-devices：物理卡由 pipeline.physical_devices 决定，
+#   #   脚本在 import torch_npu 之前自动设 ASCEND_RT_VISIBLE_DEVICES=2,3，无需手工 export
+#   # 或临时覆盖：--pipeline-devices 2,3（物理卡号，强制 enabled=true，写入 env；
+#   #   stage 落卡自动换算为逻辑索引 0,1）
+#
+# 注意点：
+#   1) PP 只解决"单卡装不下"，不做数据并行，吞吐不会随卡数线性提升（stage 串行）。
+#   2) skip_seg: false（默认）→ segmentation_head 会搬到末 stage 卡并照常前向，
+#      产出真实 pred_masks；显存占用高于 true（末卡需额外接住 backbone_out ~11GB）。
+#      本脚本 loss 不含 Masks 项，改成 true 只是省显存，不改变训练数值。
+#   3) free_backbone_after_encoder: false（默认）→ _run_encoder 后不释放 backbone_out，
+#      语义最保守；确认不需要分割头时可改 true 配合 skip_seg: true 省 ~11GB。
+#   4) apply_to_vision_encoder: true → backbone 带 LoRA，PP 会带梯度跑 backbone
+#      （backbone_has_grad=True），此时省不下 backbone 那 ~8GB 激活；
+#      若要极限省显存，把该项改 false（会改变训练语义，不再是基线可比配置）。
+#   5) 卡号语义：physical_devices = 物理卡号（→ ASCEND_RT_VISIBLE_DEVICES）；
+#      devices = 逻辑卡号（import 后昇腾把可见卡重编号为 npu:0..N-1，
+#      即位置索引：0→物理 2，1→物理 3）。换卡只改 physical_devices。
+# ============================================================================
+
+# 流水线并行(PP)配置块
+pipeline:
+  enabled: true
+  # ★ 物理卡号 → ASCEND_RT_VISIBLE_DEVICES（import torch_npu 前设置）
+  #   会覆盖 train 容器启动时的 -e ASCEND_RT_VISIBLE_DEVICES（config.yaml npu_devices_train: [2,3,4,5]），
+  #   因此这里必须取其子集；要用满 4 卡改成 [2,3,4,5] 并把 devices 写成 [0,1,2,3]。
+  physical_devices: [2, 3]
+  devices: [0, 1]                    # 逻辑索引（可见列表内位置：0→物理2, 1→物理3）；支持 1/2/4 张卡
+  skip_seg: false                    # false: 照搬 segmentation_head 并跑分割头（默认）
+  free_backbone_after_encoder: false # false: _run_encoder 后不释放 backbone_out（默认）
+
+# Model settings
+model:
+  name: "facebook/sam3"
+  cache_dir: null
+  # 容器内基座权重路径（models 目录只读挂载到 /root/sam3_config/models），
+  # 与 full_lora_npu.yaml / full_lora_npu_finetune.yaml 保持一致
+  checkpoint_path: "/root/sam3_config/models/sam3.pt"
+
+# LoRA settings（与基线完全一致，resume 权重才能对上）
+lora:
+  rank: 32
+  alpha: 64
+  dropout: 0.1
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "out_proj"
+    - "qkv"
+    - "proj"
+    - "fc1"
+    - "fc2"
+    - "c_fc"
+    - "c_proj"
+    - "linear1"
+    - "linear2"
+  apply_to_vision_encoder: true
+  apply_to_text_encoder: true
+  apply_to_geometry_encoder: true
+  apply_to_detr_encoder: true
+  apply_to_detr_decoder: true
+  apply_to_mask_decoder: true
+
+# Training settings
+training:
+  # 默认指向 B 臂数据；C 臂用 --data-dir 覆盖为 dataset_newonly
+  data_dir: "/workspace/data/custom_dataset/dataset_continue"
+  resume_lora: null
+
+  batch_size: 1
+  num_workers: 2
+  image_resolution: 1008
+  empty_cache_each_step: true
+  val_loss_use_train_forward: true
+
+  learning_rate: 1e-5        # 低 LR 精调，不再满血重启
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 1e-8
+  max_grad_norm: 1.0
+
+  num_epochs: 4              # 短轮数精调
+  warmup_steps: 0            # 已收敛权重无需 warmup
+  lr_scheduler: "cosine"
+
+  logging_steps: 10
+  eval_steps: 100
+  save_steps: 100
+  save_total_limit: 5
+
+  # 每轮都存快照，golden 逐轮评测选峰值
+  save_epochs: [1, 2, 3, 4]
+
+  # 短轮数下收紧早停
+  early_stopping_patience: 2
+
+  mixed_precision: "fp32"
+  seed: 42
+  gradient_accumulation_steps: 8   # PP 是单进程，不折算；有效 batch = 1 × 8 = 8
+  ddp_keep_effective_batch: true
+  max_queries_per_trunk: 20
+
+output:
+  # PP 专用目录：与 full_lora_npu_finetune.yaml 的 lora_out_finetune_example 隔离，
+  # 避免 last/best/epoch_N 同名快照互相覆盖（其余配置与该文件一致）
+  output_dir: "/workspace/data/train_logs/lora_out_pp_example"
+  logging_dir: "/workspace/data/train_logs/lora_logs"
+  save_lora_only: true
+  push_to_hub: false
+  hub_model_id: null
+
+evaluation:
+  metric: "iou"
+  save_predictions: false
+  compute_metrics_during_training: true
+
+hardware:
+  device: "npu"
+  dataloader_pin_memory: true
+  use_compile: false

@@ -1,0 +1,9 @@
+# 不参与负样本（缺席类）query 分配的名单
+# 英文 query，与 categories / tool_name_mapping 一致；strip + lower 匹配
+# 不在当前数据集 categories 里的项自动忽略
+# 替换为你自己数据集的类别名
+
+exclude_from_negatives:
+  - category_exclude_1
+  - category_exclude_2
+  - category_exclude_3

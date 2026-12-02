@@ -1,0 +1,9 @@
+# 全局优先负样本名单（英文 query，与 categories / tool_name_mapping 一致）
+# 无论图上有什么，只要该类缺席，就提高被抽成负 query 的权重
+# 名称 strip + lower 匹配；不在当前数据集 categories 里的项自动忽略
+# 替换为你自己数据集的类别名
+
+always_priority:
+  - category_priority_1
+  - category_priority_2
+  - category_priority_3

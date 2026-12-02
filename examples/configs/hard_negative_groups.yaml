@@ -1,0 +1,19 @@
+# 易混类硬负采样组（英文 query 文本，与 categories / tool_name_mapping 一致）
+# 同组内：图上出现 A 时，缺席的 B/C 提高负采样权重，强化 presence「不在场」
+# 名称会做 strip + lower 匹配
+# 替换为你自己数据集的类别名
+
+groups:
+  group_a:
+    - category_a_1
+    - category_a_2
+    - category_a_3
+
+  group_b:
+    - category_b_1
+    - category_b_2
+
+  group_c:
+    - category_c_1
+    - category_c_2
+    - category_c_3
