@@ -16,6 +16,7 @@ from typing import List, Optional
 
 import psutil
 import torch
+import sam3.compat
 from sam3.logger import get_logger
 from sam3.model.sam3_base_predictor import Sam3BasePredictor
 
@@ -50,7 +51,7 @@ class Sam3VideoPredictor(Sam3BasePredictor):
                 apply_temporal_disambiguation=apply_temporal_disambiguation,
                 compile=compile,
             )
-            .cuda()
+            .to(sam3.compat.device_str_to_torch())
             .eval()
         )
 
@@ -79,10 +80,10 @@ class Sam3VideoPredictor(Sam3BasePredictor):
             nf = s["state"]["num_frames"]
             live_session_strs.append(f"'{sid}' ({nf} frames)")
         joined = ", ".join(live_session_strs)
-        mem_alloc = torch.cuda.memory_allocated() // 1024**2
-        mem_res = torch.cuda.memory_reserved() // 1024**2
-        max_alloc = torch.cuda.max_memory_allocated() // 1024**2
-        max_res = torch.cuda.max_memory_reserved() // 1024**2
+        mem_alloc = sam3.compat.memory_allocated() // 1024**2
+        mem_res = sam3.compat.memory_reserved() // 1024**2
+        max_alloc = sam3.compat.max_memory_allocated() // 1024**2
+        max_res = sam3.compat.max_memory_reserved() // 1024**2
         return (
             f"live sessions: [{joined}], GPU memory: "
             f"{mem_alloc} MiB used and {mem_res} MiB reserved"
@@ -91,35 +92,24 @@ class Sam3VideoPredictor(Sam3BasePredictor):
 
     def _get_torch_and_gpu_properties(self):
         """Get a string for PyTorch and GPU properties."""
+        accel = sam3.compat.get_accelerator_type()
         return (
-            f"torch: {torch.__version__} with CUDA arch {torch.cuda.get_arch_list()}, "
-            f"GPU device: {torch.cuda.get_device_properties(torch.cuda.current_device())}"
+            f"torch: {torch.__version__} with {accel} arch {sam3.compat.get_arch_list()}, "
+            f"device: {sam3.compat.get_device_properties(sam3.compat.current_device())}"
         )
-
-    def shutdown(self):
-        tracker = getattr(self.model, "tracker", None)
-        bf16_context = getattr(tracker, "bf16_context", None)
-        try:
-            if bf16_context is not None:
-                bf16_context.__exit__(None, None, None)
-        finally:
-            if tracker is not None:
-                tracker.bf16_context = None
-            super().shutdown()
 
 
 class Sam3VideoPredictorMultiGPU(Sam3VideoPredictor):
     def __init__(self, *model_args, gpus_to_use=None, **model_kwargs):
         if gpus_to_use is None:
-            # if not specified, use only the current GPU by default
-            gpus_to_use = [torch.cuda.current_device()]
+            gpus_to_use = [sam3.compat.current_device()]
 
         IS_MAIN_PROCESS = os.getenv("IS_MAIN_PROCESS", "1") == "1"
         if IS_MAIN_PROCESS:
             gpus_to_use = sorted(set(gpus_to_use))
             logger.info(f"using the following GPU IDs: {gpus_to_use}")
             assert len(gpus_to_use) > 0 and all(isinstance(i, int) for i in gpus_to_use)
-            assert all(0 <= i < torch.cuda.device_count() for i in gpus_to_use)
+            assert all(0 <= i < sam3.compat.device_count() for i in gpus_to_use)
             os.environ["MASTER_ADDR"] = "localhost"
             os.environ["MASTER_PORT"] = f"{self._find_free_port()}"
             os.environ["RANK"] = "0"
@@ -129,8 +119,9 @@ class Sam3VideoPredictorMultiGPU(Sam3VideoPredictor):
         self.rank = int(os.environ["RANK"])
         self.world_size = int(os.environ["WORLD_SIZE"])
         self.rank_str = f"rank={self.rank} with world_size={self.world_size}"
-        self.device = torch.device(f"cuda:{self.gpus_to_use[self.rank]}")
-        torch.cuda.set_device(self.device)
+        accel_type = sam3.compat.get_accelerator_type()
+        self.device = torch.device(f"{accel_type}:{self.gpus_to_use[self.rank]}")
+        sam3.compat.set_device(self.gpus_to_use[self.rank])
         self.has_shutdown = False
         if self.rank == 0:
             logger.info("\n\n\n\t*** START loading model on all ranks ***\n\n")
@@ -242,14 +233,15 @@ class Sam3VideoPredictorMultiGPU(Sam3VideoPredictor):
         # a short 3-min timeout to quickly detect any synchronization failures
         timeout_sec = int(os.getenv("SAM3_COLLECTIVE_OP_TIMEOUT_SEC", "180"))
         timeout = datetime.timedelta(seconds=timeout_sec)
+        backend = "hccl" if sam3.compat.is_npu_available() else "nccl"
         torch.distributed.init_process_group(
-            backend="nccl",
+            backend=backend,
             init_method="env://",
             timeout=timeout,
             device_id=self.device,
         )
-        # warm-up the NCCL process group by running a dummy all-reduce
-        tensor = torch.ones(1024, 1024).cuda()
+        # warm-up the process group by running a dummy all-reduce
+        tensor = torch.ones(1024, 1024).to(self.device)
         torch.distributed.all_reduce(tensor)
         logger.debug(f"started NCCL process group on {rank=} with {world_size=}")
 
