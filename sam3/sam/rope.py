@@ -31,6 +31,7 @@ def compute_axial_cis(
     scale_pos: float = 1.0,
     offset: int = 0,
     device=None,
+    use_real: bool = False,
 ):
     freqs_x = 1.0 / (
         theta ** (torch.arange(0, dim, 4, device=device)[: (dim // 4)].float() / dim)
@@ -42,6 +43,14 @@ def compute_axial_cis(
     t_x, t_y = init_t_xy(end_x, end_y, scale_pos, offset, device=device)
     freqs_x = torch.outer(t_x, freqs_x)
     freqs_y = torch.outer(t_y, freqs_y)
+    if use_real:
+        freqs_cis_x_real = torch.cos(freqs_x)
+        freqs_cis_x_imag = torch.sin(freqs_x)
+        freqs_cis_y_real = torch.cos(freqs_y)
+        freqs_cis_y_imag = torch.sin(freqs_y)
+        freqs_cis_real = torch.cat([freqs_cis_x_real, freqs_cis_y_real], dim=-1)
+        freqs_cis_imag = torch.cat([freqs_cis_x_imag, freqs_cis_y_imag], dim=-1)
+        return None, freqs_cis_real, freqs_cis_imag
     freqs_cis_x = torch.polar(torch.ones_like(freqs_x), freqs_x)
     freqs_cis_y = torch.polar(torch.ones_like(freqs_y), freqs_y)
     return torch.cat([freqs_cis_x, freqs_cis_y], dim=-1)

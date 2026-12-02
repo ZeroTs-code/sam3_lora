@@ -9,7 +9,11 @@ from typing import List, Optional
 
 import torch
 import torch.nn as nn
-from torch.nn.attention import sdpa_kernel, SDPBackend
+import sam3.compat
+try:
+    from torch.nn.attention import sdpa_kernel, SDPBackend
+except ImportError:
+    from sam3.compat.torch_nn_attention import sdpa_kernel, SDPBackend
 
 from .act_ckpt_utils import activation_ckpt_wrapper
 from .data_misc import NestedTensor
@@ -39,7 +43,6 @@ class SAM3VLBackbone(nn.Module):
         """
         super().__init__()
         self.vision_backbone: Sam3DualViTDetNeck = (
-            # pyrefly: ignore [bad-assignment]
             torch.compile(visual) if compile_visual else visual
         )
         self.language_backbone = text
@@ -122,7 +125,7 @@ class SAM3VLBackbone(nn.Module):
         return output
 
     def forward_text(
-        self, captions, input_boxes=None, additional_text=None, device="cuda"
+        self, captions, input_boxes=None, additional_text=None, device=sam3.compat.get_device()
     ):
         return activation_ckpt_wrapper(self._forward_text_no_ack_ckpt)(
             captions=captions,
@@ -137,7 +140,7 @@ class SAM3VLBackbone(nn.Module):
         captions,
         input_boxes=None,
         additional_text=None,
-        device="cuda",
+        device=sam3.compat.get_device(),
     ):
         output = {}
 
@@ -279,7 +282,6 @@ class VisionOnly(nn.Module):
         eval_chunk_size=4,
         eval_cast_to_cpu=False,
         scalp=0,
-        # pyrefly: ignore [bad-function-definition]
         compile_mode: str = None,
         compile_extra_args: Optional[dict] = None,
     ):
@@ -326,7 +328,7 @@ class VisionOnly(nn.Module):
         captions,
         input_boxes=None,
         additional_text=None,
-        device="cuda",
+        device=sam3.compat.get_device(),
     ):
         bs = len(captions)
         output = {
@@ -345,7 +347,6 @@ class TriHeadVisionOnly(VisionOnly):
         eval_chunk_size=4,
         eval_cast_to_cpu=False,
         scalp=0,
-        # pyrefly: ignore [bad-function-definition]
         compile_mode: str = None,
         compile_extra_args: Optional[dict] = None,
     ):
