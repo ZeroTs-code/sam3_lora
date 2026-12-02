@@ -1,0 +1,22 @@
+# 类别名称映射 - 英文文本提示 -> 规范中文名
+# 计划中的规格/别名见 cn_aliases（解析后归并到规范中文名再查 mappings）
+# 替换为你自己数据集的映射关系
+
+mappings:
+  category_english_1: 类别中文1
+  category_english_2: 类别中文2
+  category_english_3: 类别中文3
+
+# 计划名/规格别名 -> 规范中文名（须能在 mappings 的值中找到规范名）
+cn_aliases:
+  别名1: 类别中文1
+  别名2: 类别中文2
+  别名3: 类别中文3
+
+# 计划可能出现但刻意不识别（车辆/大型机械/小零件/消耗品等）
+skip_plan_names:
+  - skip_item_1
+  - skip_item_2
+  - skip_item_3
+
+tool_whitelist: []

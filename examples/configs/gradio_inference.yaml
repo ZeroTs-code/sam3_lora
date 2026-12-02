@@ -1,0 +1,60 @@
+# Gradio / 部署推理后处理默认参数
+# 环境变量 SAM3_* 若已设置则覆盖本文件对应项。
+# 指定其它配置：export SAM3_INFERENCE_CONFIG=/path/to/yaml
+# 阈值文件：export SAM3_CLASS_THRESHOLDS_FILE=class_thresholds_unified_k1k8.json
+
+# 跨提示词框 NMS IoU：同一物体被多类命中时保留更高分（越大越宽松）
+cross_class_box_iou: 0.7
+
+# 最小掩膜面积占比：过滤噪声小块（越小越宽松；0=关闭）
+min_mask_area_ratio: 0.0002
+
+# 多提示词掩码 NMS
+multi_prompt_nms_iou: 0.7
+multi_prompt_max_detections: 100
+nms_mask_max_side: 288
+
+# 提示词存在性门控
+prompt_presence_gate: true
+prompt_presence_gate_threshold: 0.55
+
+# 推理前缀图最长边（0=不缩图）
+max_image_side: 1920
+
+# ---- TILE 滑窗补检 ----
+# 整图未检出且 prompt 在白名单时，用滑窗再找一轮（大图小工具漏检补检）
+# 环境变量 SAM3_TILE_* 若已设置则覆盖本文件对应项
+tile:
+  enabled: true
+  size: 640
+  overlap: 0.30
+  min_image_side: 1280
+  source_max_side: 4096
+  min_tool_short_side: 24
+  min_class_threshold: 0.85
+
+# ---- LoRA 参数 ----
+# 推理加载 LoRA 权重时使用的配置；环境变量 SAM3_* 可覆盖
+lora:
+  rank: 32
+  alpha: 64
+  dropout: 0.1
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - out_proj
+    - qkv
+    - proj
+    - fc1
+    - fc2
+    - c_fc
+    - c_proj
+    - linear1
+    - linear2
+  apply_to_vision_encoder: true
+  apply_to_text_encoder: true
+  apply_to_geometry_encoder: true
+  apply_to_detr_encoder: true
+  apply_to_detr_decoder: true
+  apply_to_mask_decoder: true

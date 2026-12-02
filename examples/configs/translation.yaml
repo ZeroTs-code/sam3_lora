@@ -1,0 +1,7 @@
+# English-to-Chinese prompt translation mapping
+# Used by zh_en_prompt_map.py to translate English prompts to Chinese class names
+# 替换为你自己数据集的映射关系
+
+  category_english_1: 类别中文1
+  category_english_2: 类别中文2
+  category_english_3: 类别中文3

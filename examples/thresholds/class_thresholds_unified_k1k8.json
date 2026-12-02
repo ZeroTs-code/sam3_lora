@@ -1,0 +1,14 @@
+{
+  "_generated_at": "2026-09-21T18:53:34+08:00",
+  "_script": "merge_thresholds_k1k8.py",
+  "_start": "min_k1_k8",
+  "_joint_obj": -0.486244,
+  "_gate_penalty": 50.0,
+  "_miss_rate_k1": 0.05814,
+  "_false_rate_k1": 0.016611,
+  "_miss_rate_k8": 0.061669,
+  "_false_rate_k8": 0.031977,
+  "person": 0.5,
+  "animal": 0.5,
+  "vehicle": 0.5
+}

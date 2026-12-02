@@ -1,0 +1,12 @@
+# 小工具白名单（可自行增删）
+# - 仅当提示词在本列表中、且整图未检出时，才对「大图」做滑窗补检
+# - 键名须与 translation.yaml / 推理英文 prompt 一致（大小写不敏感）
+# - 过大、一眼就能看见的工具不要放进来
+# 替换为你自己数据集的小工具类别名
+
+small_tools:
+  - category_small_1
+  - category_small_2
+  - category_small_3
+  - category_small_4
+  - category_small_5
