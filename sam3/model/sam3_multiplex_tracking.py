@@ -10,6 +10,16 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from sam3 import perflib
 from sam3.logger import get_logger
+from sam3.compat import get_device_type_for_autocast
+
+
+def _npu_autocast(dtype=torch.bfloat16):
+    def decorator(func):
+        def wrapper(*args, **kwargs):
+            with torch.autocast(device_type=get_device_type_for_autocast(), dtype=dtype):
+                return func(*args, **kwargs)
+        return wrapper
+    return decorator
 from sam3.model.box_ops import box_xywh_to_cxcywh, box_xyxy_to_xywh
 from sam3.model.data_misc import BatchedDatapoint
 from sam3.model.sam3_multiplex_base import MaskletConfirmationStatus, Sam3MultiplexBase
@@ -1613,7 +1623,7 @@ class Sam3MultiplexTracking(Sam3MultiplexBase):
         return inference_state
 
     @torch.inference_mode()
-    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    @_npu_autocast()
     def warm_up_compilation(self):
         """
         Warm up the model by running a dummy inference to compile the model. This is
@@ -1752,15 +1762,13 @@ class Sam3MultiplexTracking(Sam3MultiplexBase):
         backbone_out.update(text_outputs)
         return backbone_out
 
-    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    @_npu_autocast()
     def forward(self, input: BatchedDatapoint, is_inference: bool = False):
         """This method is only used for benchmark eval (not used in the demo)."""
         # set the model to single GPU for benchmark evaluation (to be compatible with trainer)
         orig_rank = self.rank
         orig_world_size = self.world_size
-        # pyrefly: ignore [bad-argument-type]
         self.rank = self.detector.rank = 0
-        # pyrefly: ignore [bad-argument-type]
         self.world_size = self.detector.world_size = 1
 
         # get data
@@ -1812,9 +1820,7 @@ class Sam3MultiplexTracking(Sam3MultiplexBase):
         preds = self.prep_for_evaluator(input.raw_images, tracking_res, scores_labels)
 
         # revert the model to the original GPU and rank
-        # pyrefly: ignore [bad-argument-type]
         self.rank = self.detector.rank = orig_rank
-        # pyrefly: ignore [bad-argument-type]
         self.world_size = self.detector.world_size = orig_world_size
         return {video_id: preds}
 
@@ -1870,7 +1876,6 @@ class Sam3MultiplexTrackingProd(Sam3MultiplexTracking):
         }
 
     @torch.inference_mode()
-    # pyrefly: ignore [bad-override]
     def propagate_in_video(
         self,
         inference_state,
@@ -2292,7 +2297,6 @@ class Sam3MultiplexTrackingWithInteractivity(Sam3MultiplexTracking):
         )
 
     @torch.inference_mode()
-    # pyrefly: ignore [bad-override]
     def propagate_in_video(
         self,
         inference_state,
@@ -2363,7 +2367,6 @@ class Sam3MultiplexTrackingWithInteractivity(Sam3MultiplexTracking):
                 inference_state, obj_ids
             )
             for sam2_state in tracker_states_local:
-                # pyrefly: ignore [not-callable]
                 self.tracker.propagate_in_video_preflight(
                     sam2_state, run_mem_encoder=True
                 )
