@@ -13,6 +13,7 @@ from typing import Optional
 import hydra
 import numpy as np
 import omegaconf
+import sam3.compat
 import torch
 import torch.distributed as dist
 from iopath.common.file_io import g_pathmgr
@@ -107,8 +108,8 @@ def set_seeds(seed_value, max_epochs, dist_rank):
     random.seed(seed_value)
     np.random.seed(seed_value)
     torch.manual_seed(seed_value)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed_value)
+    if sam3.compat.is_accelerator_available():
+        sam3.compat.manual_seed_all(seed_value)
 
 
 def makedir(dir_path):
@@ -198,13 +199,13 @@ class MemMeter:
         self._allow_updates = True
 
     def update(self, n=1, reset_peak_usage=True):
-        self.val = torch.cuda.max_memory_allocated() // 1e9
+        self.val = sam3.compat.max_memory_allocated() // 1e9
         self.sum += self.val * n
         self.count += n
         self.avg = self.sum / self.count
         self.peak = max(self.peak, self.val)
         if reset_peak_usage:
-            torch.cuda.reset_peak_memory_stats()
+            sam3.compat.reset_peak_memory_stats()
 
     def __str__(self):
         fmtstr = (
