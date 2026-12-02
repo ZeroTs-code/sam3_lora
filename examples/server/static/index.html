@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SAM3 检测服务</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; background: #f0f2f5; color: #333; }
+.container { max-width: 1200px; margin: 0 auto; padding: 20px; }
+
+/* 头部 */
+.header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+.header h1 { font-size: 22px; color: #1a3c6e; }
+.header .badge { background: #e8f4fd; color: #1a6bb8; padding: 4px 12px; border-radius: 12px; font-size: 12px; }
+
+/* 配置栏 */
+.config-bar { background: #fff; border-radius: 8px; padding: 12px 16px; margin-bottom: 16px;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+.config-bar label { font-size: 13px; color: #666; }
+.config-bar input[type=text], .config-bar input[type=number] {
+  border: 1px solid #d9d9d9; border-radius: 4px; padding: 4px 8px; font-size: 13px; width: 130px; }
+.config-bar button { background: #1677ff; color: #fff; border: none; border-radius: 4px;
+  padding: 5px 14px; font-size: 13px; cursor: pointer; }
+.config-bar button:hover { background: #4096ff; }
+.config-bar .hint { font-size: 12px; color: #999; }
+
+/* 主区域 */
+.main { display: flex; gap: 16px; }
+.panel { background: #fff; border-radius: 8px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+
+/* 左侧：上传 + 参数 */
+.left { width: 320px; flex-shrink: 0; }
+.upload-zone { border: 2px dashed #d9d9d9; border-radius: 8px; padding: 24px 12px;
+  text-align: center; cursor: pointer; transition: all .2s; }
+.upload-zone:hover, .upload-zone.dragover { border-color: #1677ff; background: #f6fbff; }
+.upload-zone .icon { font-size: 32px; color: #1677ff; }
+.upload-zone p { margin-top: 8px; font-size: 13px; color: #666; }
+.upload-zone .file-name { margin-top: 6px; font-size: 12px; color: #999; word-break: break-all; }
+.thumb-wrap { margin-top: 12px; text-align: center; }
+.thumb-wrap img { max-width: 280px; max-height: 200px; border-radius: 6px; border: 1px solid #eee; }
+
+.params { margin-top: 16px; }
+.params label { font-size: 13px; color: #555; display: block; margin-bottom: 4px; }
+.params input[type=number] { width: 100%; border: 1px solid #d9d9d9; border-radius: 4px; padding: 5px 8px; font-size: 13px; }
+.params .row { margin-bottom: 12px; }
+.params .row:last-child { margin-bottom: 0; }
+
+.detect-btn { width: 100%; margin-top: 16px; background: #1677ff; color: #fff; border: none;
+  border-radius: 6px; padding: 12px; font-size: 16px; cursor: pointer; font-weight: bold; }
+.detect-btn:hover { background: #4096ff; }
+.detect-btn:disabled { background: #ccc; cursor: not-allowed; }
+
+/* 右侧：类别选择 + 结果 */
+.right { flex: 1; min-width: 0; }
+.section-title { font-size: 15px; font-weight: bold; color: #1a3c6e; margin-bottom: 10px; }
+
+.cls-toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.cls-toolbar button { font-size: 12px; padding: 3px 10px; border-radius: 4px; border: 1px solid #d9d9d9;
+  background: #fff; cursor: pointer; color: #555; }
+.cls-toolbar button:hover { border-color: #1677ff; color: #1677ff; }
+.cls-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 6px;
+  max-height: 220px; overflow-y: auto; border: 1px solid #f0f0f0; border-radius: 6px; padding: 10px;
+  background: #fafafa; }
+.cls-item { display: flex; align-items: center; gap: 6px; font-size: 13px; padding: 3px 6px;
+  border-radius: 4px; cursor: pointer; }
+.cls-item:hover { background: #eef4ff; }
+.cls-item input { accent-color: #1677ff; }
+
+.result-status { margin-top: 12px; font-size: 13px; color: #666; min-height: 20px; }
+.result-status.error { color: #cf1322; }
+
+.canvas-wrap { margin-top: 12px; text-align: center; background: #1a1a1a; border-radius: 8px;
+  padding: 10px; display: none; }
+.canvas-wrap canvas { max-width: 100%; border-radius: 4px; }
+.canvas-tools { margin-top: 8px; display: flex; gap: 8px; justify-content: center; }
+.canvas-tools button { font-size: 12px; padding: 4px 12px; border-radius: 4px; border: 1px solid #d9d9d9;
+  background: #fff; cursor: pointer; }
+.canvas-tools button:hover { border-color: #1677ff; color: #1677ff; }
+
+.stats-wrap { margin-top: 16px; display: none; }
+.stats-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.stats-table th { background: #fafafa; padding: 6px 10px; text-align: left; border-bottom: 2px solid #f0f0f0; }
+.stats-table td { padding: 6px 10px; border-bottom: 1px solid #f5f5f5; }
+.stats-table .num { font-weight: bold; color: #1677ff; }
+.stats-table .color-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; }
+.summary-line { margin-bottom: 10px; font-size: 13px; color: #555; }
+.summary-line b { color: #1a3c6e; }
+
+.loading { display: none; text-align: center; padding: 20px; }
+.loading .spinner { display: inline-block; width: 28px; height: 28px; border: 3px solid #e6f0ff;
+  border-top-color: #1677ff; border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.loading p { margin-top: 8px; font-size: 13px; color: #666; }
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <h1>🛠️ SAM3 SAM3 目标检测</h1>
+    <span class="badge" id="conn-badge">未连接</span>
+  </div>
+
+  <!-- 配置栏 -->
+  <div class="config-bar">
+    <label>API 地址</label>
+    <input type="text" id="api-host" placeholder="localhost" value="localhost">
+    <label>端口</label>
+    <input type="text" id="api-port" placeholder="8000" value="8000">
+    <button onclick="applyConfig()">应用并连接</button>
+    <span class="hint">配置自动保存，下次打开自动加载</span>
+  </div>
+
+  <div class="main">
+    <!-- 左侧：上传 + 参数 -->
+    <div class="panel left">
+      <div class="upload-zone" id="upload-zone">
+        <div class="icon">📷</div>
+        <p>点击选择或拖拽图片到此处</p>
+        <p class="file-name" id="file-name"></p>
+      </div>
+      <input type="file" id="file-input" accept="image/*" style="display:none">
+
+      <div class="thumb-wrap" id="thumb-wrap" style="display:none">
+        <img id="thumb" alt="preview">
+      </div>
+
+      <div class="params">
+        <div class="row">
+          <label>分数阈值 (score_threshold)</label>
+          <input type="number" id="score-threshold" value="0.01" min="0" max="1" step="0.005">
+        </div>
+        <div class="row">
+          <label>NMS IoU</label>
+          <input type="number" id="nms-iou" value="0.5" min="0" max="1" step="0.05">
+        </div>
+        <div class="row">
+          <label>最大检测数 (max_dets)</label>
+          <input type="number" id="max-dets" value="100" min="1" max="500" step="10">
+        </div>
+      </div>
+
+      <button class="detect-btn" id="detect-btn" disabled onclick="runDetect()">开始检测</button>
+
+      <div class="loading" id="loading">
+        <div class="spinner"></div>
+        <p>正在检测，单图约 0.5~2s...</p>
+      </div>
+    </div>
+
+    <!-- 右侧：类别 + 结果 -->
+    <div class="panel right">
+      <div class="section-title">选择要检测的类别（52 类）</div>
+      <div class="cls-toolbar">
+        <button onclick="selectAll(true)">全选</button>
+        <button onclick="selectAll(false)">清空</button>
+        <span id="cls-count" style="font-size:12px;color:#999;margin-left:8px;"></span>
+      </div>
+      <div class="cls-grid" id="cls-grid">
+        <div style="grid-column:1/-1;text-align:center;color:#999;padding:20px;">加载类别中...</div>
+      </div>
+
+      <div class="result-status" id="result-status"></div>
+
+      <div class="canvas-wrap" id="canvas-wrap">
+        <canvas id="result-canvas"></canvas>
+        <div class="canvas-tools">
+          <button onclick="downloadCanvas()">⬇ 下载标注图</button>
+          <button onclick="toggleBoxes()">隐藏/显示标注框</button>
+        </div>
+      </div>
+
+      <div class="stats-wrap" id="stats-wrap">
+        <div class="section-title">检测统计</div>
+        <div class="summary-line" id="summary-line"></div>
+        <table class="stats-table">
+          <thead><tr><th>类别</th><th>数量</th><th>最高分</th></tr></thead>
+          <tbody id="stats-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// ============ 状态 ============
+let apiBase = '';
+let classes = [];           // [{id, name}]
+let selectedClasses = new Set();
+let currentImage = null;    // File
+let currentImageDataUrl = null;
+let detections = [];        // 最新检测结果
+let showBoxes = true;
+let colorMap = {};          // prompt -> color
+
+// ============ 配置 ============
+function loadConfig() {
+  const saved = localStorage.getItem('sam3_config');
+  if (saved) {
+    try {
+      const c = JSON.parse(saved);
+      document.getElementById('api-host').value = c.host || 'localhost';
+      document.getElementById('api-port').value = c.port || '8000';
+    } catch (e) {}
+  }
+  // 默认：如果页面本身是通过 8000 端口打开的，自动用当前地址
+  const curPort = window.location.port;
+  if (curPort && !localStorage.getItem('sam3_config')) {
+    document.getElementById('api-port').value = curPort;
+  }
+}
+function saveConfig() {
+  const c = { host: document.getElementById('api-host').value.trim(),
+              port: document.getElementById('api-port').value.trim() };
+  localStorage.setItem('sam3_config', JSON.stringify(c));
+  return c;
+}
+function applyConfig() {
+  const c = saveConfig();
+  apiBase = `http://${c.host}:${c.port}`;
+  document.getElementById('conn-badge').textContent = '连接中...';
+  document.getElementById('conn-badge').style.background = '#fff7e6';
+  document.getElementById('conn-badge').style.color = '#d46b08';
+  loadClasses();
+}
+
+// ============ 类别加载 ============
+async function loadClasses() {
+  const grid = document.getElementById('cls-grid');
+  const badge = document.getElementById('conn-badge');
+  try {
+    const resp = await fetch(`${apiBase}/v1/classes`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const data = await resp.json();
+    classes = data.classes.map((name, idx) => ({ id: idx, name }));
+    renderClasses();
+    badge.textContent = '已连接';
+    badge.style.background = '#e8f4fd';
+    badge.style.color = '#1a6bb8';
+    updateDetectBtn();
+  } catch (e) {
+    badge.textContent = '连接失败';
+    badge.style.background = '#ffeded';
+    badge.style.color = '#cf1322';
+    grid.innerHTML = `<div style="grid-column:1/-1;text-align:center;color:#cf1322;padding:20px;">
+      无法连接 API：${e.message}<br>请检查地址/端口配置</div>`;
+  }
+}
+
+function renderClasses() {
+  const grid = document.getElementById('cls-grid');
+  grid.innerHTML = '';
+  colorMap = {};
+  classes.forEach((c, idx) => {
+    colorMap[c.name] = hslColor(idx, classes.length);
+    const label = document.createElement('label');
+    label.className = 'cls-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.value = c.name;
+    cb.checked = selectedClasses.has(c.name);
+    cb.onchange = () => {
+      if (cb.checked) selectedClasses.add(c.name);
+      else selectedClasses.delete(c.name);
+      updateClsCount();
+      updateDetectBtn();
+    };
+    label.appendChild(cb);
+    label.appendChild(document.createTextNode(c.name));
+    grid.appendChild(label);
+  });
+  updateClsCount();
+}
+
+function selectAll(on) {
+  selectedClasses = on ? new Set(classes.map(c => c.name)) : new Set();
+  document.querySelectorAll('#cls-grid input[type=checkbox]').forEach(cb => cb.checked = on);
+  updateClsCount();
+  updateDetectBtn();
+}
+function updateClsCount() {
+  document.getElementById('cls-count').textContent = `已选 ${selectedClasses.size} / ${classes.length}`;
+}
+function updateDetectBtn() {
+  document.getElementById('detect-btn').disabled = !(currentImage && selectedClasses.size > 0);
+}
+
+// ============ 上传 ============
+const zone = document.getElementById('upload-zone');
+const fileInput = document.getElementById('file-input');
+zone.onclick = () => fileInput.click();
+zone.ondragover = e => { e.preventDefault(); zone.classList.add('dragover'); };
+zone.ondragleave = () => zone.classList.remove('dragover');
+zone.ondrop = e => { e.preventDefault(); zone.classList.remove('dragover');
+  if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]); };
+fileInput.onchange = () => { if (fileInput.files.length) handleFile(fileInput.files[0]); };
+
+function handleFile(file) {
+  if (!file.type.startsWith('image/')) { alert('请选择图片文件'); return; }
+  currentImage = file;
+  document.getElementById('file-name').textContent = `${file.name} (${(file.size/1024).toFixed(0)} KB)`;
+  const reader = new FileReader();
+  reader.onload = e => {
+    currentImageDataUrl = e.target.result;
+    const wrap = document.getElementById('thumb-wrap');
+    document.getElementById('thumb').src = currentImageDataUrl;
+    wrap.style.display = 'block';
+    document.getElementById('canvas-wrap').style.display = 'none';
+    document.getElementById('stats-wrap').style.display = 'none';
+    document.getElementById('result-status').textContent = '';
+  };
+  reader.readAsDataURL(file);
+  updateDetectBtn();
+}
+
+// ============ 检测 ============
+async function runDetect() {
+  if (!currentImage || selectedClasses.size === 0) return;
+  const btn = document.getElementById('detect-btn');
+  const loading = document.getElementById('loading');
+  const status = document.getElementById('result-status');
+  btn.disabled = true;
+  loading.style.display = 'block';
+  status.textContent = '';
+
+  const form = new FormData();
+  form.append('file', currentImage);
+  form.append('prompts', [...selectedClasses].join(','));
+  form.append('score_threshold', document.getElementById('score-threshold').value);
+  form.append('nms_iou', document.getElementById('nms-iou').value);
+  form.append('max_dets', document.getElementById('max-dets').value);
+
+  try {
+    const resp = await fetch(`${apiBase}/v1/detect`, { method: 'POST', body: form });
+    const data = await resp.json();
+    if (data.status !== 'ok') throw new Error(data.message || '检测失败');
+    detections = data.detections;
+    drawResult(data);
+    renderStats(data);
+  } catch (e) {
+    status.textContent = `❌ 检测失败：${e.message}`;
+    status.className = 'result-status error';
+  } finally {
+    loading.style.display = 'none';
+    btn.disabled = !(currentImage && selectedClasses.size > 0);
+  }
+}
+
+// ============ 绘制 ============
+function drawResult(data) {
+  const wrap = document.getElementById('canvas-wrap');
+  const canvas = document.getElementById('result-canvas');
+  const img = new Image();
+  img.onload = () => {
+    const [w, h] = data.image_size;
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    if (showBoxes) drawBoxes(ctx, w, h);
+    wrap.style.display = 'block';
+  };
+  img.src = currentImageDataUrl;
+}
+
+function drawBoxes(ctx, w, h) {
+  const lineW = Math.max(2, Math.round(w / 600));
+  ctx.lineWidth = lineW;
+  detections.forEach(d => {
+    const color = colorMap[d.prompt] || '#1677ff';
+    const [x1, y1, x2, y2] = d.bbox;
+    ctx.strokeStyle = color;
+    ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+    // 标签
+    const label = `${d.prompt} ${d.score.toFixed(3)}`;
+    ctx.font = `${Math.max(12, Math.round(w/90))}px sans-serif`;
+    const tw = ctx.measureText(label).width;
+    const th = Math.max(14, Math.round(w/80));
+    const lx = x1, ly = Math.max(y1 - th - 4, 0);
+    ctx.fillStyle = color;
+    ctx.fillRect(lx, ly, tw + 8, th);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, lx + 4, ly + th - 4);
+  });
+}
+
+function toggleBoxes() {
+  showBoxes = !showBoxes;
+  const canvas = document.getElementById('result-canvas');
+  const ctx = canvas.getContext('2d');
+  const img = new Image();
+  img.onload = () => {
+    const [w, h] = [canvas.width, canvas.height];
+    ctx.drawImage(img, 0, 0, w, h);
+    if (showBoxes) drawBoxes(ctx, w, h);
+  };
+  img.src = currentImageDataUrl;
+}
+
+function downloadCanvas() {
+  const canvas = document.getElementById('result-canvas');
+  const a = document.createElement('a');
+  a.download = `sam3_result_${Date.now()}.png`;
+  a.href = canvas.toDataURL('image/png');
+  a.click();
+}
+
+// ============ 统计 ============
+function renderStats(data) {
+  const byClass = {};
+  detections.forEach(d => {
+    if (!byClass[d.prompt]) byClass[d.prompt] = { count: 0, maxScore: 0 };
+    byClass[d.prompt].count++;
+    byClass[d.prompt].maxScore = Math.max(byClass[d.prompt].maxScore, d.score);
+  });
+  const entries = Object.entries(byClass).sort((a, b) => b[1].count - a[1].count);
+  const total = detections.length;
+
+  document.getElementById('summary-line').innerHTML =
+    `共检测到 <b>${total}</b> 个目标，涉及 <b>${entries.length}</b> 类（infer: ${data.infer_ms.toFixed(0)}ms）`;
+
+  const body = document.getElementById('stats-body');
+  body.innerHTML = '';
+  entries.forEach(([name, s]) => {
+    const tr = document.createElement('tr');
+    const color = colorMap[name] || '#1677ff';
+    tr.innerHTML = `<td><span class="color-dot" style="background:${color}"></span>${name}</td>
+                    <td class="num">${s.count}</td>
+                    <td>${s.maxScore.toFixed(4)}</td>`;
+    body.appendChild(tr);
+  });
+  document.getElementById('stats-wrap').style.display = 'block';
+}
+
+// ============ 工具 ============
+function hslColor(idx, total) {
+  const hue = (idx * 360 / total + 15) % 360;
+  return `hsl(${hue}, 70%, 45%)`;
+}
+
+// ============ 初始化 ============
+loadConfig();
+applyConfig();
+</script>
+</body>
+</html>
