@@ -1,0 +1,7 @@
+# Hard negative groups - easily confused category pairs
+# Each group contains categories that are visually similar and prone to confusion
+# Replace with your own dataset categories as needed
+hard_negative_groups:
+  - [cat, dog]
+  - [car, truck]
+  - [person, mannequin]

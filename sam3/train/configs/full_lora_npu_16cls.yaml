@@ -1,0 +1,148 @@
+﻿# SAM3 LoRA Training Configuration — NPU 16类版本
+# 基于 full_lora_config.yaml 适配华为 NPU 服务器
+# LoRA rank=32, 全组件覆盖, fp32 精度（NPU bf16 下 matcher 会 NaN）
+
+# Model settings
+model:
+  name: "facebook/sam3"
+  cache_dir: null
+  # NPU 服务器上的 sam3.pt 预训练权重路径
+  checkpoint_path: "/home/sam3.pt"
+
+# LoRA settings
+lora:
+  rank: 32
+  alpha: 64
+  dropout: 0.2
+
+  # 目标模块（12个，覆盖 ViT/CLIP/Transformer 的注意力投影和 MLP）
+  # VISION BACKBONE (ViT-style):
+  #   - "qkv"    : 融合 Q/K/V 投影 (backbone.vision_backbone.trunk.blocks.X.attn.qkv)
+  #   - "proj"   : 注意力输出投影 (backbone.vision_backbone.trunk.blocks.X.attn.proj)
+  #   - "fc1"    : MLP 第一层 (backbone.vision_backbone.trunk.blocks.X.mlp.fc1)
+  #   - "fc2"    : MLP 第二层 (backbone.vision_backbone.trunk.blocks.X.mlp.fc2)
+  #
+  # LANGUAGE BACKBONE (CLIP-style):
+  #   - "q_proj", "k_proj", "v_proj" : 注意力投影 (通过 MultiheadAttentionLoRA 替换)
+  #   - "out_proj" : 注意力输出投影
+  #   - "c_fc"   : MLP 第一层
+  #   - "c_proj" : MLP 第二层
+  #
+  # TRANSFORMER ENCODER/DECODER:
+  #   - "q_proj", "k_proj", "v_proj" : 注意力投影
+  #   - "out_proj" : 注意力输出投影
+  #   - "linear1" : FFN 第一层
+  #   - "linear2" : FFN 第二层
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "out_proj"
+    - "qkv"
+    - "proj"
+    - "fc1"
+    - "fc2"
+    - "c_fc"
+    - "c_proj"
+    - "linear1"
+    - "linear2"
+
+  # 全组件启用 LoRA（与 GPU 版一致）
+  apply_to_vision_encoder: true
+  apply_to_text_encoder: true
+  apply_to_geometry_encoder: true
+  apply_to_detr_encoder: true
+  apply_to_detr_decoder: true
+  apply_to_mask_decoder: true
+
+# Training settings
+training:
+  # NPU 服务器数据集路径（包含 train/ 和 valid/ 子目录）
+  data_dir: "/workspace/data/custom_dataset"
+
+  # 从已有 LoRA 权重继续训练（null 表示从头训练）
+  resume_lora: null
+
+  batch_size: 1
+  num_workers: 0
+
+  # 输入分辨率（必须与 build_sam3_image_model 的 img_size=1008 一致，RoPE 断言要求）
+  image_resolution: 1008
+
+  # 每步清理 NPU 缓存（减少显存碎片）
+  empty_cache_each_step: true
+
+  # 验证用 train 模式 + no_grad（loss 与训练同尺度）
+  val_loss_use_train_forward: true
+
+  # 优化器（AdamW）
+  learning_rate: 5e-5
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 1e-8
+  max_grad_norm: 1.0
+
+  # Loss 权重（未指定则用脚本默认值 _LOSS_MATCHER）
+  loss:
+    cost_class: 3.5
+    cost_bbox: 6.0
+    cost_giou: 4.0
+    loss_bbox: 8.0
+    loss_giou: 5.0
+    pos_weight: 14.0
+    loss_ce: 40.0
+    presence_loss: 40.0
+    loss_mask: 35.0
+    loss_dice: 6.0
+    o2m_alpha: 0.35
+    o2m_threshold: 0.35
+    o2m_weight: 3.0
+
+  num_epochs: 20
+  warmup_steps: 100
+  lr_scheduler: "cosine"
+  min_lr_ratio: 0.0
+
+  # Best 模型选择：3-epoch 移动平均 val_loss
+  best_smoothing_window: 3
+  early_stopping_patience: 5
+  early_stopping_min_delta: 0.0
+
+  # 验证频率：前 warmup_val_epochs 轮每轮验证，之后每 val_interval 轮验证
+  val_interval: 3
+  warmup_val_epochs: 3
+
+  # FP32 纯精度训练（NPU bf16下CANN算子溢出导致NaN，必须使用FP32）
+  mixed_precision: "fp32"
+  seed: 42
+  gradient_accumulation_steps: 4
+
+  # 里程碑保存（Epoch 10, 15）
+  save_epochs: [10, 15]
+
+  negatives:
+    include_negatives: true
+    include_negatives_on_val: false
+    num_negatives_per_image: 32
+    hard_negative_boost: 5.0
+    always_priority_boost: 4.0
+    long_list_target_queries: 0
+    max_queries_per_image: 24
+
+# Output
+output:
+  output_dir: "/workspace/data/train_logs/lora_out"
+  logging_dir: "/workspace/data/train_logs/lora_logs"
+  save_lora_only: true
+
+# 以下字段脚本未读取，保留供未来使用
+# evaluation:
+#   metric: "iou"
+#   save_predictions: false
+#   compute_metrics_during_training: false
+#
+# hardware:
+#   device: "npu"
+#   dataloader_pin_memory: true
+#   use_compile: false

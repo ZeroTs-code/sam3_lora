@@ -1,0 +1,7 @@
+# Always-priority negative categories
+# Categories that should always be included as negative samples
+# Replace with your own dataset categories as needed
+always_priority_negatives:
+  - person
+  - animal
+  - vehicle
