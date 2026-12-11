@@ -13,10 +13,17 @@ from typing import Any, Dict, List, Optional, Union
 import numpy as np
 import torch
 import torch.nn.functional as torchF
+
+if not hasattr(torch.compiler, 'is_dynamo_compiling'):
+    torch.compiler.is_dynamo_compiling = lambda: False
+import sam3.compat
 from sam3.sam.rope import apply_rotary_enc, apply_rotary_enc_real, compute_axial_cis
 from sam3.sam.transformer import RoPEAttention
 from torch import nn, Tensor
-from torch.nn.attention import sdpa_kernel, SDPBackend
+try:
+    from torch.nn.attention import sdpa_kernel, SDPBackend
+except ImportError:
+    from sam3.compat.torch_nn_attention import sdpa_kernel, SDPBackend
 from torchvision.ops.roi_align import RoIAlign
 
 from .act_ckpt_utils import activation_ckpt_wrapper
@@ -73,7 +80,7 @@ class TransformerDecoderLayer(nn.Module):
         return tensor if pos is None else tensor + pos
 
     def forward_ffn(self, tgt):
-        with torch.amp.autocast(device_type="cuda", enabled=False):
+        with torch.amp.autocast(device_type=sam3.compat.get_device_type_for_autocast(), enabled=False):
             tgt2 = self.linear2(self.dropout3(self.activation(self.linear1(tgt))))
         tgt = tgt + self.dropout4(tgt2)
         tgt = self.norm3(tgt)
@@ -115,33 +122,22 @@ class TransformerDecoderLayer(nn.Module):
         if self.self_attn is not None:
             if dac:
                 # we only apply self attention to the first half of the queries
-                # pyre-fixme[16]: `Optional` has no attribute `shape`.
                 assert tgt.shape[0] % 2 == 0
-                # pyrefly: ignore [missing-attribute]
                 num_o2o_queries = tgt.shape[0] // 2
-                # pyre-fixme[16]: `Optional` has no attribute `__getitem__`.
                 tgt_o2o = tgt[:num_o2o_queries]
-                # pyrefly: ignore [unsupported-operation]
                 tgt_query_pos_o2o = tgt_query_pos[:num_o2o_queries]
-                # pyrefly: ignore [unsupported-operation]
                 tgt_o2m = tgt[num_o2o_queries:]
             else:
                 tgt_o2o = tgt
                 tgt_query_pos_o2o = tgt_query_pos
 
             if presence_token is not None:
-                # pyrefly: ignore [bad-argument-type]
                 tgt_o2o = torch.cat([presence_token, tgt_o2o], dim=0)
                 tgt_query_pos_o2o = torch.cat(
-                    # pyrefly: ignore [bad-argument-type]
-                    [torch.zeros_like(presence_token), tgt_query_pos_o2o],
-                    dim=0,
+                    [torch.zeros_like(presence_token), tgt_query_pos_o2o], dim=0
                 )
                 tgt_query_pos = torch.cat(
-                    # pyre-fixme[6]: For 1st argument expected `Union[List[Tensor],
-                    #  tuple[Tensor, ...]]` but got `List[Optional[Tensor]]`.
-                    [torch.zeros_like(presence_token), tgt_query_pos],
-                    dim=0,
+                    [torch.zeros_like(presence_token), tgt_query_pos], dim=0
                 )
 
             q = k = self.with_pos_embed(tgt_o2o, tgt_query_pos_o2o)
@@ -150,7 +146,6 @@ class TransformerDecoderLayer(nn.Module):
             if dac:
                 if not dac_use_selfatt_ln:
                     tgt_o2o = self.norm2(tgt_o2o)
-                # pyre-fixme[61]: `tgt_o2m` is undefined, or not always defined.
                 tgt = torch.cat((tgt_o2o, tgt_o2m), dim=0)  # Recombine
                 if dac_use_selfatt_ln:
                     tgt = self.norm2(tgt)
@@ -169,13 +164,9 @@ class TransformerDecoderLayer(nn.Module):
             tgt = self.catext_norm(tgt)
 
         if presence_token is not None:
-            # pyrefly: ignore [unsupported-operation]
             presence_token_mask = torch.zeros_like(cross_attn_mask[:, :1, :])
             cross_attn_mask = torch.cat(
-                # pyre-fixme[6]: For 1st argument expected `Union[List[Tensor],
-                #  tuple[Tensor, ...]]` but got `List[Optional[Tensor]]`.
-                [presence_token_mask, cross_attn_mask],
-                dim=1,
+                [presence_token_mask, cross_attn_mask], dim=1
             )  # (bs*nheads, 1+nq, hw)
 
         # Cross attention to image
@@ -199,9 +190,7 @@ class TransformerDecoderLayer(nn.Module):
 
         presence_token_out = None
         if presence_token is not None:
-            # pyrefly: ignore [unsupported-operation]
             presence_token_out = tgt[:1]
-            # pyrefly: ignore [unsupported-operation]
             tgt = tgt[1:]
 
         return tgt, presence_token_out
@@ -273,9 +262,7 @@ class TransformerDecoder(nn.Module):
             self.instance_query_embed = nn.Embedding(num_instances, d_model)
         self.box_refine = box_refine
         if box_refine:
-            # pyrefly: ignore [bad-argument-type]
             nn.init.constant_(self.bbox_embed.layers[-1].weight.data, 0)
-            # pyrefly: ignore [bad-argument-type]
             nn.init.constant_(self.bbox_embed.layers[-1].bias.data, 0)
 
             self.reference_points = nn.Embedding(num_queries, 4)
@@ -300,7 +287,7 @@ class TransformerDecoder(nn.Module):
             if resolution is not None and stride is not None:
                 feat_size = resolution // stride
                 coords_h, coords_w = self._get_coords(
-                    feat_size, feat_size, device="cuda"
+                    feat_size, feat_size, device=sam3.compat.get_device()
                 )
                 self.compilable_cord_cache = (coords_h, coords_w)
                 self.compilable_stored_size = (feat_size, feat_size)
@@ -470,29 +457,20 @@ class TransformerDecoder(nn.Module):
 
         apply_dac = apply_dac if apply_dac is not None else self.dac
         if apply_dac:
-            assert (
-                (tgt.shape[0] == self.num_queries)
-                or (
-                    self.use_instance_query
-                    and (
-                        tgt.shape[0]
-                        == self.instance_query_embed.num_embeddings  # pyrefly: ignore [missing-attribute]
-                    )
-                )
+            assert (tgt.shape[0] == self.num_queries) or (
+                self.use_instance_query
+                and (tgt.shape[0] == self.instance_query_embed.num_embeddings)
             )
 
             tgt = tgt.repeat(2, 1, 1)
             # note that we don't tile tgt_mask, since DAC doesn't
             # use self-attention in o2m queries
             if reference_boxes is not None:
-                assert (
-                    (reference_boxes.shape[0] == self.num_queries)
-                    or (
-                        self.use_instance_query
-                        and (
-                            reference_boxes.shape[0]
-                            == self.instance_query_embed.num_embeddings  # pyrefly: ignore [missing-attribute]
-                        )
+                assert (reference_boxes.shape[0] == self.num_queries) or (
+                    self.use_instance_query
+                    and (
+                        reference_boxes.shape[0]
+                        == self.instance_query_embed.num_embeddings
                     )
                 )
                 reference_boxes = reference_boxes.repeat(2, 1, 1)
@@ -533,10 +511,7 @@ class TransformerDecoder(nn.Module):
 
         for layer_idx, layer in enumerate(self.layers):
             reference_points_input = (
-                # pyrefly: ignore [unsupported-operation]
                 reference_boxes[:, :, None]
-                # pyre-fixme[6]: For 1st argument expected `Union[List[Tensor],
-                #  tuple[Tensor, ...]]` but got `List[Optional[Tensor]]`.
                 * torch.cat([valid_ratios, valid_ratios], -1)[None, :]
             )  # nq, bs, nlevel, 4
 
@@ -548,16 +523,13 @@ class TransformerDecoder(nn.Module):
             query_pos = self.ref_point_head(query_sine_embed)  # nq, bs, d_model
 
             if self.boxRPB != "none" and reference_boxes is not None:
-                # pyre-fixme[16]: `Optional` has no attribute `shape`.
                 assert spatial_shapes.shape[0] == 1, (
                     "only single scale support implemented"
                 )
                 memory_mask = self._get_rpb_matrix(
                     reference_boxes,
-                    # pyre-fixme[16]: `Optional` has no attribute `__getitem__`.
                     (spatial_shapes[0, 0], spatial_shapes[0, 1]),
                 )
-                # pyrefly: ignore [missing-attribute]
                 memory_mask = memory_mask.flatten(0, 1)  # (bs*n_heads, nq, H*W)
             if self.training:
                 assert self.use_act_checkpoint, (
@@ -599,7 +571,6 @@ class TransformerDecoder(nn.Module):
                         delta_unsig = box_head(out_norm(output))
                 else:
                     # box_head_trk use a separate box head for tracking queries
-                    # pyre-fixme[16]: `Optional` has no attribute `__getitem__`.
                     Q_det = decoder_extra_kwargs["Q_det"]
                     assert output.size(0) >= Q_det
                     delta_unsig_det = self.bbox_embed(output[:Q_det])
@@ -610,7 +581,6 @@ class TransformerDecoder(nn.Module):
 
                 reference_boxes = new_reference_points.detach()
                 if layer_idx != self.num_layers - 1:
-                    # pyre-fixme[16]: `Optional` has no attribute `append`.
                     intermediate_ref_boxes.append(new_reference_points)
             else:
                 raise NotImplementedError("not implemented yet")
@@ -640,8 +610,6 @@ class TransformerDecoder(nn.Module):
 
         return (
             torch.stack(intermediate),
-            # pyre-fixme[6]: For 1st argument expected `Union[List[Tensor],
-            #  tuple[Tensor, ...]]` but got `Optional[List[Any]]`.
             torch.stack(intermediate_ref_boxes),
             (
                 torch.stack(intermediate_presence_logits)
@@ -727,10 +695,8 @@ class TransformerEncoderCrossAttention(nn.Module):
         if self.batch_first:
             # Convert to batch first
             output = output.transpose(0, 1)
-            # pyre-fixme[16]: `Optional` has no attribute `transpose`.
             src_pos = src_pos.transpose(0, 1)
             prompt = prompt.transpose(0, 1)
-            # pyrefly: ignore [missing-attribute]
             prompt_pos = prompt_pos.transpose(0, 1)
 
         for layer in self.layers:
@@ -756,13 +722,10 @@ class TransformerEncoderCrossAttention(nn.Module):
 
         if self.batch_first:
             # Convert back to seq first
-            # pyrefly: ignore [unbound-name]
             normed_output = normed_output.transpose(0, 1)
-            # pyrefly: ignore [missing-attribute]
             src_pos = src_pos.transpose(0, 1)
 
         return {
-            # pyre-fixme[61]: `normed_output` is undefined, or not always defined.
             "memory": normed_output,
             "pos_embed": src_pos,
             "padding_mask": src_key_padding_mask,
@@ -883,7 +846,6 @@ class TransformerDecoderLayerv1(nn.Module):
         tgt = tgt + self.dropout1(tgt2)
         if dac:
             # Recombine
-            # pyre-fixme[61]: `other_tgt` is undefined, or not always defined.
             tgt = torch.cat((tgt, other_tgt), dim=0)
         tgt2 = self.norm2(tgt)
         tgt2 = self.cross_attn_image(
@@ -963,8 +925,6 @@ class TransformerDecoderLayerv2(TransformerDecoderLayerv1):
         tgt = tgt + self.dropout2(tgt2)
         return tgt
 
-    # pyre-fixme[14]: `forward_pre` overrides method defined in
-    #  `TransformerDecoderLayerv1` inconsistently.
     def forward_pre(
         self,
         tgt,
@@ -1034,17 +994,13 @@ def functional_attention(
     k = k.reshape(b, m, num_heads, ck // num_heads).transpose(1, 2)
     v = v.reshape(v.shape[0], m, num_heads, cv // num_heads).transpose(1, 2)
 
-    if freqs_cis is not None:
+    if freqs_cis is not None or freqs_cis_real is not None:
         num_k_rope = k.size(-2) - num_k_exclude_rope
         if use_rope_real:
             q, k[:, :, :num_k_rope] = apply_rotary_enc_real(
                 q,
                 k[:, :, :num_k_rope],
-                # pyre-fixme[6]: For 3rd argument expected `Tensor` but got
-                #  `Optional[Tensor]`.
                 freqs_cis_real=freqs_cis_real,
-                # pyre-fixme[6]: For 4th argument expected `Tensor` but got
-                #  `Optional[Tensor]`.
                 freqs_cis_imag=freqs_cis_imag,
                 repeat_freqs_k=rope_k_repeat,
             )
@@ -1096,16 +1052,18 @@ class SimpleRoPEAttention(nn.Module):
         self.compute_cis = partial(
             compute_axial_cis, dim=d_model // num_heads, theta=rope_theta
         )
-        device = torch.device("cuda") if torch.cuda.is_available() else None
-        self.freqs_cis = self.compute_cis(
-            end_x=feat_sizes[0], end_y=feat_sizes[1], device=device
-        )
-
+        device = torch.device(sam3.compat.get_device()) if sam3.compat.is_accelerator_available() else None
         self.use_fa3 = use_fa3
         self.use_rope_real = use_rope_real
         if self.use_rope_real:
-            self.freqs_cis_real = self.freqs_cis.real
-            self.freqs_cis_imag = self.freqs_cis.imag
+            _, self.freqs_cis_real, self.freqs_cis_imag = self.compute_cis(
+                end_x=feat_sizes[0], end_y=feat_sizes[1], device=device, use_real=True
+            )
+            self.freqs_cis = None
+        else:
+            self.freqs_cis = self.compute_cis(
+                end_x=feat_sizes[0], end_y=feat_sizes[1], device=device
+            )
         self.rope_k_repeat = rope_k_repeat
 
     def forward(
@@ -1117,13 +1075,17 @@ class SimpleRoPEAttention(nn.Module):
     ) -> Union[Tensor, tuple[Tensor, Tensor]]:
         # Apply rotary position encoding
         w = h = math.sqrt(q.shape[-2])
-        self.freqs_cis = self.freqs_cis.to(q.device)
-        if self.freqs_cis.shape[0] != q.shape[-2]:
-            # pyrefly: ignore [bad-argument-type]
-            self.freqs_cis = self.compute_cis(end_x=w, end_y=h, device=q.device)
-            if self.use_rope_real:
-                self.freqs_cis_real = self.freqs_cis.real
-                self.freqs_cis_imag = self.freqs_cis.imag
+        if self.use_rope_real:
+            self.freqs_cis_real = self.freqs_cis_real.to(q.device)
+            self.freqs_cis_imag = self.freqs_cis_imag.to(q.device)
+            if self.freqs_cis_real.shape[0] != q.shape[-2]:
+                _, self.freqs_cis_real, self.freqs_cis_imag = self.compute_cis(
+                    end_x=w, end_y=h, device=q.device, use_real=True
+                )
+        else:
+            self.freqs_cis = self.freqs_cis.to(q.device)
+            if self.freqs_cis.shape[0] != q.shape[-2]:
+                self.freqs_cis = self.compute_cis(end_x=w, end_y=h, device=q.device)
         if q.shape[-2] != k.shape[-2]:
             assert self.rope_k_repeat
 
@@ -1300,7 +1262,6 @@ class DecoupledTransformerDecoderLayerv2(nn.Module):
 
     def forward(self, *args: Any, **kwds: Any) -> torch.Tensor:
         if self.pre_norm:
-            # pyrefly: ignore [bad-return]
             return self.forward_pre(*args, **kwds)
         raise NotImplementedError
 
@@ -1359,14 +1320,11 @@ class TransformerEncoderDecoupledCrossAttention(nn.Module):
         if self.batch_first:
             # Convert to batch first
             output = output.transpose(0, 1)
-            # pyre-fixme[16]: `Optional` has no attribute `transpose`.
             src_pos = src_pos.transpose(0, 1)
             image = image.transpose(0, 1)
             memory = memory.transpose(0, 1)
-            # pyrefly: ignore [missing-attribute]
             memory_pos = memory_pos.transpose(0, 1)
             memory_image = memory_image.transpose(0, 1)
-            # pyrefly: ignore [missing-attribute]
             memory_image_pos = memory_image_pos.transpose(0, 1)
 
         if memory_image.shape[1] != memory.shape[1]:
@@ -1388,17 +1346,14 @@ class TransformerEncoderDecoupledCrossAttention(nn.Module):
             )
             if memory_image_pos is not None:
                 assert (
-                    memory_pos.shape[1]  # pyrefly: ignore [missing-attribute]
-                    - memory_image_pos.shape[1]
+                    memory_pos.shape[1] - memory_image_pos.shape[1]
                 ) == num_obj_ptr_tokens, (
-                    # pyrefly: ignore [missing-attribute]
                     f"{memory_pos.shape[1]} - {memory_image_pos.shape[1]} != {num_obj_ptr_tokens}"
                 )
                 # tpos is the same in the batch anyway; note that memory_image always has a batch size of 1
                 memory_image_pos = torch.cat(
                     [
                         memory_image_pos,
-                        # pyrefly: ignore [unsupported-operation]
                         memory_pos[0:1, -num_obj_ptr_tokens:],
                     ],
                     dim=1,
@@ -1426,7 +1381,6 @@ class TransformerEncoderDecoupledCrossAttention(nn.Module):
         if self.batch_first:
             # Convert back to seq first
             normed_output = normed_output.transpose(0, 1)
-            # pyrefly: ignore [missing-attribute]
             src_pos = src_pos.transpose(0, 1)
 
         return {

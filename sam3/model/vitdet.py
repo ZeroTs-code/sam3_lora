@@ -92,13 +92,22 @@ def compute_axial_cis(
     theta: float = 10000.0,
     scale_pos: float = 1.0,
     offset: int = 0,
-) -> torch.Tensor:
+    use_real: bool = False,
+):
     freqs_x = 1.0 / (theta ** (torch.arange(0, dim, 4)[: (dim // 4)].float() / dim))
     freqs_y = 1.0 / (theta ** (torch.arange(0, dim, 4)[: (dim // 4)].float() / dim))
 
     t_x, t_y = init_t_xy(end_x, end_y, scale_pos, offset)
     freqs_x = torch.outer(t_x, freqs_x)
     freqs_y = torch.outer(t_y, freqs_y)
+    if use_real:
+        freqs_cis_x_real = torch.cos(freqs_x)
+        freqs_cis_x_imag = torch.sin(freqs_x)
+        freqs_cis_y_real = torch.cos(freqs_y)
+        freqs_cis_y_imag = torch.sin(freqs_y)
+        freqs_cis_real = torch.cat([freqs_cis_x_real, freqs_cis_y_real], dim=-1)
+        freqs_cis_imag = torch.cat([freqs_cis_x_imag, freqs_cis_y_imag], dim=-1)
+        return None, freqs_cis_real, freqs_cis_imag
     freqs_cis_x = torch.polar(torch.ones_like(freqs_x), freqs_x)
     freqs_cis_y = torch.polar(torch.ones_like(freqs_y), freqs_y)
     return torch.cat([freqs_cis_x, freqs_cis_y], dim=-1)
@@ -271,7 +280,6 @@ def get_abs_pos(
             # add cls_token back, flatten spatial dims
             assert has_cls_token
             return torch.cat(
-                # pyrefly: ignore [unbound-name]
                 [cls_pos, new_abs_pos.permute(0, 2, 3, 1).reshape(1, h * w, -1)],
                 dim=1,
             )
@@ -281,7 +289,6 @@ def get_abs_pos(
             return abs_pos.reshape(1, h, w, -1)
         else:
             assert has_cls_token
-            # pyrefly: ignore [unbound-name]
             return torch.cat([cls_pos, abs_pos], dim=1)
 
 
@@ -396,7 +403,6 @@ class Attention(nn.Module):
         use_rel_pos: bool = False,
         rel_pos_zero_init: bool = True,
         input_size: Optional[Tuple[int, int]] = None,
-        # pyrefly: ignore [bad-function-definition]
         attn_type: AttentionType = AttentionType.Vanilla,
         cls_token: bool = False,
         use_rope: bool = False,
@@ -508,51 +514,89 @@ class Attention(nn.Module):
 
         if self.rope_pt_size != self.input_size and self.rope_tiled:
             assert not self.rope_interp
-            # window/tiled rope
-            freqs_cis = self.compute_cis(
-                end_x=self.rope_pt_size[0], end_y=self.rope_pt_size[1]
-            )
-            # check dims are tileable
-            rh, rw = (
-                self.input_size[0] // self.rope_pt_size[0],
-                self.input_size[1] // self.rope_pt_size[1],
-            )
-            assert rh >= 1, rw >= 1
-            assert (
-                self.input_size[0] % self.rope_pt_size[0] == 0
-                and self.input_size[1] % self.rope_pt_size[1] == 0
-            )
-
-            # restore spatial shape, tile and then flatten spatial dims
-            freqs_cis = (
-                freqs_cis.reshape(self.rope_pt_size[0], self.rope_pt_size[1], -1)
-                .tile(rh, rw, 1)
-                .reshape(-1, freqs_cis.shape[-1])
-            )
+            if self.use_rope_real:
+                _, freqs_cis_real, freqs_cis_imag = self.compute_cis(
+                    end_x=self.rope_pt_size[0], end_y=self.rope_pt_size[1], use_real=True
+                )
+                rh, rw = (
+                    self.input_size[0] // self.rope_pt_size[0],
+                    self.input_size[1] // self.rope_pt_size[1],
+                )
+                assert rh >= 1, rw >= 1
+                assert (
+                    self.input_size[0] % self.rope_pt_size[0] == 0
+                    and self.input_size[1] % self.rope_pt_size[1] == 0
+                )
+                freqs_cis_real = (
+                    freqs_cis_real.reshape(self.rope_pt_size[0], self.rope_pt_size[1], -1)
+                    .tile(rh, rw, 1)
+                    .reshape(-1, freqs_cis_real.shape[-1])
+                )
+                freqs_cis_imag = (
+                    freqs_cis_imag.reshape(self.rope_pt_size[0], self.rope_pt_size[1], -1)
+                    .tile(rh, rw, 1)
+                    .reshape(-1, freqs_cis_imag.shape[-1])
+                )
+            else:
+                freqs_cis = self.compute_cis(
+                    end_x=self.rope_pt_size[0], end_y=self.rope_pt_size[1]
+                )
+                rh, rw = (
+                    self.input_size[0] // self.rope_pt_size[0],
+                    self.input_size[1] // self.rope_pt_size[1],
+                )
+                assert rh >= 1, rw >= 1
+                assert (
+                    self.input_size[0] % self.rope_pt_size[0] == 0
+                    and self.input_size[1] % self.rope_pt_size[1] == 0
+                )
+                freqs_cis = (
+                    freqs_cis.reshape(self.rope_pt_size[0], self.rope_pt_size[1], -1)
+                    .tile(rh, rw, 1)
+                    .reshape(-1, freqs_cis.shape[-1])
+                )
         else:
-            # interpolate rope
             scale_pos = 1.0
             if self.rope_interp:
                 scale_pos = self.rope_pt_size[0] / self.input_size[0]
-            # get scaled freqs_cis
-            freqs_cis = self.compute_cis(
-                end_x=self.input_size[0],
-                end_y=self.input_size[1],
-                scale_pos=scale_pos,
-            )
-        if self.cls_token:
-            t = torch.zeros(
-                self.head_dim // 2,
-                dtype=torch.float32,
-                device=freqs_cis.device,
-            )
-            cls_freqs_cis = torch.polar(torch.ones_like(t), t)[None, :]
-            freqs_cis = torch.cat([cls_freqs_cis, freqs_cis], dim=0)
+            if self.use_rope_real:
+                _, freqs_cis_real, freqs_cis_imag = self.compute_cis(
+                    end_x=self.input_size[0],
+                    end_y=self.input_size[1],
+                    scale_pos=scale_pos,
+                    use_real=True,
+                )
+            else:
+                freqs_cis = self.compute_cis(
+                    end_x=self.input_size[0],
+                    end_y=self.input_size[1],
+                    scale_pos=scale_pos,
+                )
 
-        self.register_buffer("freqs_cis", freqs_cis)
         if self.use_rope_real:
-            self.register_buffer("freqs_cis_real", freqs_cis.real)
-            self.register_buffer("freqs_cis_imag", freqs_cis.imag)
+            if self.cls_token:
+                t = torch.zeros(
+                    self.head_dim // 2,
+                    dtype=torch.float32,
+                    device=freqs_cis_real.device,
+                )
+                cls_freqs_cis_real = torch.ones_like(t)[None, :]
+                cls_freqs_cis_imag = torch.zeros_like(t)[None, :]
+                freqs_cis_real = torch.cat([cls_freqs_cis_real, freqs_cis_real], dim=0)
+                freqs_cis_imag = torch.cat([cls_freqs_cis_imag, freqs_cis_imag], dim=0)
+            self.register_buffer("freqs_cis_real", freqs_cis_real)
+            self.register_buffer("freqs_cis_imag", freqs_cis_imag)
+            self.register_buffer("freqs_cis", None)
+        else:
+            if self.cls_token:
+                t = torch.zeros(
+                    self.head_dim // 2,
+                    dtype=torch.float32,
+                    device=freqs_cis.device,
+                )
+                cls_freqs_cis = torch.polar(torch.ones_like(t), t)[None, :]
+                freqs_cis = torch.cat([cls_freqs_cis, freqs_cis], dim=0)
+            self.register_buffer("freqs_cis", freqs_cis)
 
     def _apply_rope(self, q, k) -> Tuple[Tensor, Tensor]:
         if not self.use_rope:
@@ -562,17 +606,14 @@ class Attention(nn.Module):
             dtype = q.dtype
             return self.rope(q).to(dtype), self.rope(k).to(dtype)
 
-        assert self.freqs_cis is not None
-
         if self.use_rope_real:
             return apply_rotary_enc_real(
                 q,
                 k,
-                # pyrefly: ignore [bad-argument-type]
                 freqs_cis_imag=self.freqs_cis_imag,
-                # pyrefly: ignore [bad-argument-type]
                 freqs_cis_real=self.freqs_cis_real,
             )
+        assert self.freqs_cis is not None
         return apply_rotary_enc(q, k, freqs_cis=self.freqs_cis)
 
     def forward(self, x: Tensor) -> Tensor:
@@ -599,23 +640,16 @@ class Attention(nn.Module):
             q, k = concat_rel_pos(
                 q.flatten(0, 1),
                 k.flatten(0, 1),
-                # pyrefly: ignore [bad-argument-type]
                 (H, W),
-                # pyrefly: ignore [bad-argument-type]
                 x.shape[1:3],
-                # pyrefly: ignore [bad-argument-type]
                 self.rel_pos_h,
-                # pyrefly: ignore [bad-argument-type]
                 self.rel_pos_w,
                 rescale=True,
-                # pyrefly: ignore [bad-argument-type]
                 relative_coords=self.relative_coords,
             )
 
             # sdpa expects [B, nheads, H*W, C] so we transpose back
-            # pyrefly: ignore [bad-argument-type]
             q = q.reshape(B, self.num_heads, H * W, -1)
-            # pyrefly: ignore [bad-argument-type]
             k = k.reshape(B, self.num_heads, H * W, -1)
 
         if self.attn_type == AttentionType.Vanilla:
@@ -632,10 +666,8 @@ class Attention(nn.Module):
 
         if ndim == 4:
             x = (
-                # pyrefly: ignore [bad-argument-type]
                 x.view(B, self.num_heads, H, W, -1)
                 .permute(0, 2, 3, 1, 4)
-                # pyrefly: ignore [bad-argument-type]
                 .reshape(B, H, W, -1)
             )
         else:
@@ -670,7 +702,6 @@ class Block(nn.Module):
         cls_token: bool = False,
         dropout: float = 0.0,
         init_values: Optional[float] = None,
-        # pyrefly: ignore [bad-function-definition]
         attn_type: AttentionType = AttentionType.Vanilla,
         use_fa3: bool = False,
         use_rope_real: bool = False,
@@ -747,7 +778,6 @@ class Block(nn.Module):
         x = self.ls1(self.attn(x))
         # Reverse window partition
         if self.window_size > 0:
-            # pyrefly: ignore [unbound-name]
             x = window_unpartition(x, self.window_size, pad_hw, (H, W))
 
         x = shortcut + self.dropout(self.drop_path(x))
@@ -794,7 +824,6 @@ class ViT(nn.Module):
         dropout: float = 0.0,
         return_interm_layers: bool = False,
         init_values: Optional[float] = None,  # for layerscale
-        # pyrefly: ignore [bad-function-definition]
         attn_type: AttentionType = AttentionType.Vanilla,
         ln_pre: bool = False,
         ln_post: bool = False,
@@ -849,7 +878,6 @@ class ViT(nn.Module):
         if isinstance(rel_pos_blocks, bool) and rel_pos_blocks:
             self.rel_pos_blocks = [True] * depth
         else:
-            # pyrefly: ignore [not-iterable]
             for i in rel_pos_blocks:
                 self.rel_pos_blocks[i] = True
 

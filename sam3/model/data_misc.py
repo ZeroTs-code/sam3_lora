@@ -56,10 +56,11 @@ class NestedTensor:
 # (matches onevision/utils/misc.py registration)
 from torch.utils import _pytree as pytree
 
-pytree.register_pytree_node(
+_register_fn = getattr(pytree, 'register_pytree_node', None) or getattr(pytree, '_register_pytree_node')
+
+_register_fn(
     NestedTensor,
     lambda x: ([x.tensors, x.mask], None),
-    # pyrefly: ignore [bad-index]
     lambda values, _: NestedTensor(values[0], values[1]),
 )
 

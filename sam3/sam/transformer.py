@@ -6,6 +6,7 @@ import math
 from functools import partial
 from typing import Tuple, Type
 
+import sam3.compat
 import torch
 import torch.nn.functional as F
 from sam3.sam.rope import apply_rotary_enc, apply_rotary_enc_real, compute_axial_cis
@@ -195,7 +196,6 @@ class Attention(nn.Module):
         num_heads: int,
         downsample_rate: int = 1,
         dropout: float = 0.0,
-        # pyrefly: ignore [bad-function-definition]
         kv_in_dim: int = None,
         use_fa3: bool = False,
     ) -> None:
@@ -246,7 +246,7 @@ class Attention(nn.Module):
         #     enable_mem_efficient=OLD_GPU,
         # ):
         # Let's trust the dispatcher....
-        if self.use_fa3:
+        if self.use_fa3 and not sam3.compat.is_npu_available():
             from sam3.perflib.fa3 import flash_attn_func
 
             assert dropout_p == 0.0
@@ -254,9 +254,6 @@ class Attention(nn.Module):
                 q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
             ).transpose(1, 2)
         else:
-            torch.backends.cuda.enable_flash_sdp(True)
-            torch.backends.cuda.enable_math_sdp(True)
-            torch.backends.cuda.enable_mem_efficient_sdp(True)
             out = F.scaled_dot_product_attention(q, k, v, dropout_p=dropout_p)
 
         out = self._recombine_heads(out)
@@ -284,13 +281,16 @@ class RoPEAttention(Attention):
         self.compute_cis = partial(
             compute_axial_cis, dim=self.internal_dim // self.num_heads, theta=rope_theta
         )
-        device = torch.device("cuda") if torch.cuda.is_available() else None
-        self.freqs_cis = self.compute_cis(
-            end_x=feat_sizes[0], end_y=feat_sizes[1], device=device
-        )
+        device = torch.device(sam3.compat.get_device()) if sam3.compat.is_accelerator_available() else None
         if self.use_rope_real:
-            self.freqs_cis_real = self.freqs_cis.real
-            self.freqs_cis_imag = self.freqs_cis.imag
+            _, self.freqs_cis_real, self.freqs_cis_imag = self.compute_cis(
+                end_x=feat_sizes[0], end_y=feat_sizes[1], device=device, use_real=True
+            )
+            self.freqs_cis = None
+        else:
+            self.freqs_cis = self.compute_cis(
+                end_x=feat_sizes[0], end_y=feat_sizes[1], device=device
+            )
         self.rope_k_repeat = rope_k_repeat
 
     def forward(
@@ -308,10 +308,17 @@ class RoPEAttention(Attention):
 
         # Apply rotary position encoding
         w = h = math.sqrt(q.shape[-2])
-        if self.freqs_cis.shape[0] != q.shape[-2]:
-            self.freqs_cis = self.compute_cis(end_x=w, end_y=h, device=q.device)
-            self.freqs_cis_real = self.freqs_cis.real
-            self.freqs_cis_imag = self.freqs_cis.imag
+        if self.use_rope_real:
+            self.freqs_cis_real = self.freqs_cis_real.to(q.device)
+            self.freqs_cis_imag = self.freqs_cis_imag.to(q.device)
+            if self.freqs_cis_real.shape[0] != q.shape[-2]:
+                _, self.freqs_cis_real, self.freqs_cis_imag = self.compute_cis(
+                    end_x=w, end_y=h, device=q.device, use_real=True
+                )
+        else:
+            self.freqs_cis = self.freqs_cis.to(q.device)
+            if self.freqs_cis.shape[0] != q.shape[-2]:
+                self.freqs_cis = self.compute_cis(end_x=w, end_y=h, device=q.device)
         if q.shape[-2] != k.shape[-2]:
             assert self.rope_k_repeat
 
@@ -341,7 +348,7 @@ class RoPEAttention(Attention):
         #     enable_mem_efficient=OLD_GPU,
         # ):
         # Let's trust the dispatcher....
-        if self.use_fa3:
+        if self.use_fa3 and not sam3.compat.is_npu_available():
             from sam3.perflib.fa3 import flash_attn_func
 
             assert dropout_p == 0.0
@@ -349,9 +356,6 @@ class RoPEAttention(Attention):
                 q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
             ).transpose(1, 2)
         else:
-            torch.backends.cuda.enable_flash_sdp(True)
-            torch.backends.cuda.enable_math_sdp(True)
-            torch.backends.cuda.enable_mem_efficient_sdp(True)
             out = F.scaled_dot_product_attention(q, k, v, dropout_p=dropout_p)
 
         out = self._recombine_heads(out)

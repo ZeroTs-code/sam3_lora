@@ -77,11 +77,9 @@ class ResidualAttentionBlock(nn.Module):
         attn_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         k_x = (
-            # pyrefly: ignore [not-callable]
             self.ln_1_kv(k_x) if hasattr(self, "ln_1_kv") and k_x is not None else None
         )
         v_x = (
-            # pyrefly: ignore [not-callable]
             self.ln_1_kv(v_x) if hasattr(self, "ln_1_kv") and v_x is not None else None
         )
         x = q_x + self.ls_1(
@@ -225,7 +223,7 @@ class TextTransformer(nn.Module):
         # lazily create causal attention mask, with full attention between the tokens
         # pytorch uses additive attention mask; fill with -inf
         mask = torch.empty(self.num_pos, self.num_pos)
-        mask.fill_(float("-inf"))
+        mask.fill_(-1e4)
         mask.triu_(1)  # zero out the lower diagonal
         return mask
 
@@ -291,7 +289,6 @@ class VETextEncoder(nn.Module):
         self,
         text: Union[List[str], Tuple[torch.Tensor, torch.Tensor, dict]],
         input_boxes: Optional[List] = None,
-        # pyrefly: ignore [bad-function-definition]
         device: torch.device = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         if isinstance(text[0], str):
