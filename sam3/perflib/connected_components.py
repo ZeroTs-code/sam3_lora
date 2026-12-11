@@ -6,7 +6,6 @@ import logging
 import torch
 
 try:
-    # pyrefly: ignore [missing-import]
     from cc_torch import get_connected_components
 
     HAS_CC_TORCH = True
@@ -72,16 +71,17 @@ def connected_components(input_tensor: torch.Tensor):
         "Input tensor must be (B, H, W) or (B, 1, H, W)."
     )
 
-    if input_tensor.is_cuda:
+    if input_tensor.is_cuda or (hasattr(input_tensor, 'is_npu') and input_tensor.is_npu):
         if HAS_CC_TORCH:
             return get_connected_components(input_tensor.to(torch.uint8))
         else:
-            # triton fallback
-            from sam3.perflib.triton.connected_components import (
-                connected_components_triton,
-            )
-
-            return connected_components_triton(input_tensor)
+            try:
+                from sam3.perflib.triton.connected_components import (
+                    connected_components_triton,
+                )
+                return connected_components_triton(input_tensor)
+            except ImportError:
+                return connected_components_cpu(input_tensor.cpu())
 
     # CPU fallback
     return connected_components_cpu(input_tensor)

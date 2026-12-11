@@ -3,11 +3,21 @@
 # pyre-unsafe
 
 import torch
+import sam3.compat
+
+_USE_NPU_ADDMM_FALLBACK = sam3.compat.is_npu_available()
 
 addmm_act_op = torch.ops.aten._addmm_activation
 
 
 def addmm_act(activation, linear, mat1):
+    if _USE_NPU_ADDMM_FALLBACK:
+        out = linear(mat1)
+        if activation in [torch.nn.functional.relu, torch.nn.ReLU]:
+            return torch.nn.functional.relu(out)
+        if activation in [torch.nn.functional.gelu, torch.nn.GELU]:
+            return torch.nn.functional.gelu(out)
+        raise ValueError(f"Unexpected activation {activation}")
     if torch.is_grad_enabled():
         raise ValueError("Expected grad to be disabled.")
     self = linear.bias.detach()
