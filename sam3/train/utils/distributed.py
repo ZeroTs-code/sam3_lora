@@ -21,6 +21,7 @@ from typing import Any, Callable, List, Tuple
 import torch
 import torch.autograd as autograd
 import torch.distributed as dist
+import sam3.compat
 
 
 # Default to GPU 0
@@ -38,10 +39,8 @@ def _get_global_gloo_group():
     The result is cached.
     """
 
-    if dist.get_backend() == "nccl":
-        # Increase timeout from 1800 sec to 43200 sec (12 hr) to avoid some processes
-        # being much slower than others causing a timeout (which can happen in relation
-        # or LVIS class mAP evaluation).
+    backend = dist.get_backend()
+    if backend in ("nccl", "hccl"):
         timeout = 43200
         return dist.new_group(
             backend="gloo",
@@ -143,7 +142,7 @@ def all_gather(data, force_cpu=False, force_filesys=False, filesys_save_dir=None
     buffer = io.BytesIO()
     torch.save(data, buffer)
     data_view = buffer.getbuffer()
-    device = "cuda" if cpu_group is None else "cpu"
+    device = sam3.compat.get_device() if cpu_group is None else "cpu"
     tensor = torch.ByteTensor(data_view).to(device)
 
     # obtain Tensor size of each rank
@@ -187,29 +186,41 @@ def all_gather(data, force_cpu=False, force_filesys=False, filesys_save_dir=None
     return data_list
 
 
+def _is_npu_tensor(tensor: torch.Tensor) -> bool:
+    return hasattr(tensor, "is_npu") and tensor.is_npu
+
+
 def convert_to_distributed_tensor(tensor: torch.Tensor) -> Tuple[torch.Tensor, str]:
     """
-    For some backends, such as NCCL, communication only works if the
-    tensor is on the GPU. This helper function converts to the correct
+    For some backends, such as NCCL/HCCL, communication only works if the
+    tensor is on the accelerator. This helper function converts to the correct
     device and returns the tensor + original device.
     """
-    orig_device = "cpu" if not tensor.is_cuda else "gpu"
-    if (
-        torch.distributed.is_available()
-        and torch.distributed.get_backend() == torch.distributed.Backend.NCCL
-        and not tensor.is_cuda
-    ):
-        tensor = tensor.cuda()
+    if _is_npu_tensor(tensor):
+        orig_device = "npu"
+    elif tensor.is_cuda:
+        orig_device = "gpu"
+    else:
+        orig_device = "cpu"
+    backend = torch.distributed.get_backend() if torch.distributed.is_available() and torch.distributed.is_initialized() else ""
+    if backend in (torch.distributed.Backend.NCCL, "hccl") and orig_device == "cpu":
+        if sam3.compat.is_npu_available():
+            tensor = tensor.npu()
+        else:
+            tensor = tensor.cuda()
     return (tensor, orig_device)
 
 
 def convert_to_normal_tensor(tensor: torch.Tensor, orig_device: str) -> torch.Tensor:
     """
-    For some backends, such as NCCL, communication only works if the
-    tensor is on the GPU. This converts the tensor back to original device.
+    For some backends, such as NCCL/HCCL, communication only works if the
+    tensor is on the accelerator. This converts the tensor back to original device.
     """
-    if tensor.is_cuda and orig_device == "cpu":
-        tensor = tensor.cpu()
+    if orig_device == "cpu":
+        if _is_npu_tensor(tensor):
+            tensor = tensor.cpu()
+        elif tensor.is_cuda:
+            tensor = tensor.cpu()
     return tensor
 
 
@@ -270,8 +281,7 @@ def all_reduce_max(tensor: torch.Tensor) -> torch.Tensor:
 
 def all_reduce_op(
     tensor: torch.Tensor,
-    op: torch.distributed.ReduceOp | torch.distributed.ReduceOp.RedOpType,
-    # pyrefly: ignore [bad-function-definition]
+    op: torch.distributed.ReduceOp,
     after_op_func: Callable[[torch.Tensor], torch.Tensor] = None,
 ) -> torch.Tensor:
     """
@@ -373,7 +383,10 @@ def get_primary_rank() -> int:
 def set_cuda_device_index(idx: int) -> None:
     global _cuda_device_index
     _cuda_device_index = idx
-    torch.cuda.set_device(_cuda_device_index)
+    if torch.cuda.is_available():
+        torch.cuda.set_device(_cuda_device_index)
+    elif sam3.compat.is_npu_available():
+        torch.npu.set_device(_cuda_device_index)
 
 
 def set_cpu_device() -> None:
@@ -402,11 +415,10 @@ def init_distributed_data_parallel_model(
             bucket_cap_mb=bucket_cap_mb,
         )
     else:
-        # GPU model
         return torch.nn.parallel.DistributedDataParallel(
             model,
-            device_ids=[_cuda_device_index],
-            output_device=_cuda_device_index,
+            device_ids=[_cuda_device_index] if torch.cuda.is_available() or sam3.compat.is_npu_available() else [],
+            output_device=_cuda_device_index if (torch.cuda.is_available() or sam3.compat.is_npu_available()) else None,
             broadcast_buffers=broadcast_buffers,
             find_unused_parameters=find_unused_parameters,
             bucket_cap_mb=bucket_cap_mb,
@@ -437,12 +449,10 @@ def broadcast_object(obj: Any, src: int = _PRIMARY_RANK, use_disk: bool = True) 
         # Fetch from the source
         length_tensor = torch.LongTensor([0])
         length_tensor = broadcast(length_tensor, src=src)
-        # pyrefly: ignore [no-matching-overload]
         data_tensor = torch.empty([length_tensor.item()], dtype=torch.uint8)
         data_tensor = broadcast(data_tensor, src=src)
         if use_disk:
             with tempfile.TemporaryFile("r+b") as f:
-                # pyrefly: ignore [bad-argument-type]
                 f.write(data_tensor.numpy())
                 # remove reference to the data tensor and hope that Python garbage
                 # collects it
@@ -450,7 +460,6 @@ def broadcast_object(obj: Any, src: int = _PRIMARY_RANK, use_disk: bool = True) 
                 f.seek(0)
                 obj = torch.load(f, weights_only=False)
         else:
-            # pyrefly: ignore [bad-argument-type]
             buffer = io.BytesIO(data_tensor.numpy())
             obj = torch.load(buffer, weights_only=False)
     return obj

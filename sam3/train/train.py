@@ -10,7 +10,6 @@ import traceback
 from argparse import ArgumentParser
 from copy import deepcopy
 
-# pyrefly: ignore [missing-import]
 import submitit
 import torch
 from hydra import compose, initialize_config_module
@@ -60,11 +59,11 @@ def single_proc_run(local_rank, main_port, cfg, world_size):
 
 def single_node_runner(cfg, main_port: int):
     assert cfg.launcher.num_nodes == 1
-    # assert cfg.launcher.gpus_per_node == 1
     num_proc = cfg.launcher.gpus_per_node
-    torch.multiprocessing.set_start_method(
-        "spawn"
-    )  # CUDA runtime does not support `fork`
+    try:
+        torch.multiprocessing.set_start_method("spawn")
+    except RuntimeError:
+        pass
     if num_proc == 1:
         # directly call single_proc so we can easily set breakpoints
         # mp.spawn does not let us set breakpoints
@@ -75,7 +74,7 @@ def single_node_runner(cfg, main_port: int):
         # Note: using "fork" below, "spawn" causes time and error regressions. Using
         # spawn changes the default multiprocessing context to spawn, which doesn't
         # interact well with the dataloaders (likely due to the use of OpenCV).
-        mp_runner(single_proc_run, args=args, nprocs=num_proc, start_method="spawn")
+        mp_runner(single_proc_run, args=args, nprocs=num_proc, start_method="spawn").join()
 
 
 def format_exception(e: Exception, limit=20):

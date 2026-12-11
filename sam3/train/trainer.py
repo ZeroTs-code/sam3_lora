@@ -19,6 +19,7 @@ import torch
 import torch.distributed as dist
 import torch.nn as nn
 from hydra.utils import instantiate
+import sam3.compat
 from iopath.common.file_io import g_pathmgr
 from sam3.model.data_misc import BatchedDatapoint
 from sam3.model.model_misc import SAM3Output
@@ -68,7 +69,6 @@ class OptimAMPConf:
 
 @dataclass
 class OptimConf:
-    # pyre-fixme[8]: Attribute has type `Optimizer`; used as `None`.
     optimizer: torch.optim.Optimizer = None
     options: Optional[Dict[str, Any]] = None
     param_group_modifiers: Optional[List] = None
@@ -112,7 +112,6 @@ class CheckpointConf:
     save_freq: int
     save_list: List[int] = field(default_factory=list)
     model_weight_initializer: Any = None
-    # pyre-fixme[8]: Attribute has type `List[str]`; used as `None`.
     save_best_meters: List[str] = None
     skip_saving_parameters: List[str] = field(default_factory=list)
     initialize_after_preemption: Optional[bool] = None
@@ -159,9 +158,7 @@ class Trainer:
         accelerator: str = "cuda",
         seed_value: int = 123,
         val_epoch_freq: int = 1,
-        # pyre-fixme[9]: distributed has type `Dict[str, bool]`; used as `None`.
         distributed: Dict[str, bool] = None,
-        # pyre-fixme[9]: cuda has type `Dict[str, bool]`; used as `None`.
         cuda: Dict[str, bool] = None,
         env_variables: Optional[Dict[str, Any]] = None,
         optim: Optional[Dict[str, Any]] = None,
@@ -187,12 +184,7 @@ class Trainer:
         self.meters_conf = meters
         self.loss_conf = loss
         self.gradient_accumulation_steps = gradient_accumulation_steps
-        # pyre-fixme[9]: distributed has type `Dict[str, bool]`; used as
-        #  `DistributedConf`.
-        # pyre-fixme[6]: For 1st argument expected `Optional[str]` but got
-        #  `Union[bool, _VT]`.
         distributed = DistributedConf(**distributed or {})
-        # pyre-fixme[9]: cuda has type `Dict[str, bool]`; used as `CudaConf`.
         cuda = CudaConf(**cuda or {})
         self.where = 0.0
 
@@ -227,7 +219,6 @@ class Trainer:
         self._construct_optimizers()
         self._setup_dataloaders()
 
-        # pyre-fixme[16]: `Trainer` has no attribute `device`.
         self.time_elapsed_meter = DurationMeter("Time Elapsed", self.device, ":.2f")
 
         if self.checkpoint_conf.resume_from is not None:
@@ -270,7 +261,12 @@ class Trainer:
 
     def _infer_distributed_backend_if_none(self, distributed_conf, accelerator):
         if distributed_conf.backend is None:
-            distributed_conf.backend = "nccl" if accelerator == "cuda" else "gloo"
+            if accelerator == "npu":
+                distributed_conf.backend = "hccl"
+            elif accelerator == "cuda":
+                distributed_conf.backend = "nccl"
+            else:
+                distributed_conf.backend = "gloo"
 
     def _setup_env_variables(self, env_variables_conf) -> None:
         if env_variables_conf is not None:
@@ -301,6 +297,10 @@ class Trainer:
         if accelerator == "cuda":
             self.device = torch.device("cuda", self.local_rank)
             torch.cuda.set_device(self.local_rank)
+        elif accelerator == "npu":
+            self.device = torch.device("npu", self.local_rank)
+            torch.npu.set_device(self.local_rank)
+            
         elif accelerator == "cpu":
             self.device = torch.device("cpu")
         else:
@@ -311,7 +311,7 @@ class Trainer:
 
         self.model = nn.parallel.DistributedDataParallel(
             self.model,
-            device_ids=[self.local_rank] if accelerator == "cuda" else [],
+            device_ids=[self.local_rank] if accelerator in ("cuda", "npu") else [],
             find_unused_parameters=distributed_conf.find_unused_parameters,
             gradient_as_bucket_view=distributed_conf.gradient_as_bucket_view,
             static_graph=distributed_conf.static_graph,
@@ -460,7 +460,6 @@ class Trainer:
         self.steps = checkpoint["steps"]
         self.ckpt_time_elapsed = checkpoint.get("time_elapsed")
 
-        # pyre-fixme[16]: `Optional` has no attribute `enabled`.
         if self.optim_conf.amp.enabled and "scaler" in checkpoint:
             self.scaler.load_state_dict(checkpoint["scaler"])
 
@@ -502,9 +501,7 @@ class Trainer:
         model: nn.Module,
         phase: str,
     ):
-        # pyre-fixme[16]: `BatchedDatapoint` has no attribute `popitem`.
         key, batch = batch.popitem()
-        # pyre-fixme[16]: `Trainer` has no attribute `device`.
         batch = copy_data_to_device(batch, self.device, non_blocking=True)
 
         find_stages = model(batch)
@@ -615,10 +612,8 @@ class Trainer:
             # loop anyway
             if self.is_intermediate_val_epoch(self.epoch):
                 self.run_val()
-                if torch.cuda.is_available() and self.empty_gpu_mem_cache_after_eval:
-                    # release memory buffers held by the model during eval (which typically
-                    # involves a lot more frames in video grounding that during training)
-                    torch.cuda.empty_cache()
+                if sam3.compat.is_accelerator_available() and self.empty_gpu_mem_cache_after_eval:
+                    sam3.compat.empty_cache()
 
             if self.distributed_rank == 0:
                 self.best_meter_values.update(self._get_trainer_state("train"))
@@ -692,7 +687,7 @@ class Trainer:
             # compute output
             with torch.no_grad():
                 with torch.amp.autocast(
-                    device_type="cuda",
+                    device_type=sam3.compat.get_device_type_for_autocast(),
                     enabled=(self.optim_conf.amp.enabled if self.optim_conf else False),
                     dtype=(
                         get_amp_type(self.optim_conf.amp.amp_dtype)
@@ -726,7 +721,7 @@ class Trainer:
                 time.time() - self.start_time + self.ckpt_time_elapsed
             )
 
-            if torch.cuda.is_available():
+            if sam3.compat.is_accelerator_available():
                 mem.update(reset_peak_usage=True)
 
             if data_iter % self.logging_conf.log_freq == 0:
@@ -938,12 +933,8 @@ class Trainer:
             accum_steps = len(batch)
         else:
             accum_steps = 1
-            # pyre-fixme[9]: batch has type `BatchedDatapoint`; used as
-            #  `List[BatchedDatapoint]`.
             batch = [batch]
 
-        # pyre-fixme[6]: For 1st argument expected `Iterable[_T]` but got
-        #  `BatchedDatapoint`.
         for i, chunked_batch in enumerate(batch):
             ddp_context = (
                 self.model.no_sync()
@@ -952,10 +943,8 @@ class Trainer:
             )
             with ddp_context:
                 with torch.amp.autocast(
-                    device_type="cuda",
-                    # pyre-fixme[16]: `Optional` has no attribute `enabled`.
+                    device_type=sam3.compat.get_device_type_for_autocast(),
                     enabled=self.optim_conf.amp.enabled,
-                    # pyre-fixme[16]: `Optional` has no attribute `amp_dtype`.
                     dtype=get_amp_type(self.optim_conf.amp.amp_dtype),
                 ):
                     loss_dict, batch_size, extra_losses = self._step(
@@ -980,10 +969,7 @@ class Trainer:
                 for extra_loss_key, extra_loss in extra_losses.items():
                     if extra_loss_key not in extra_loss_mts:
                         extra_loss_mts[extra_loss_key] = AverageMeter(
-                            extra_loss_key,
-                            # pyre-fixme[16]: `Trainer` has no attribute `device`.
-                            self.device,
-                            ":.2e",
+                            extra_loss_key, self.device, ":.2e"
                         )
                     extra_loss_mts[extra_loss_key].update(extra_loss.item(), batch_size)
 
@@ -1106,10 +1092,20 @@ class Trainer:
         if self.meters_conf:
             self.meters = instantiate(self.meters_conf, _convert_="all")
 
-        self.scaler = torch.amp.GradScaler(
-            self.device,
-            enabled=self.optim_conf.amp.enabled if self.optim_conf else False,
-        )
+        if sam3.compat.is_npu_available():
+            self.scaler = torch.npu.amp.GradScaler(
+                enabled=self.optim_conf.amp.enabled if self.optim_conf else False,
+            )
+        elif torch.cuda.is_available():
+            self.scaler = torch.amp.GradScaler(
+                self.device,
+                enabled=self.optim_conf.amp.enabled if self.optim_conf else False,
+            )
+        else:
+            self.scaler = torch.amp.GradScaler(
+                "cpu",
+                enabled=self.optim_conf.amp.enabled if self.optim_conf else False,
+            )
 
         self.gradient_clipper = (
             instantiate(self.optim_conf.gradient_clip) if self.optim_conf else None
