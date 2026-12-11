@@ -13,6 +13,17 @@ via the shared Sam3BasePredictor handle_request/handle_stream_request API.
 from typing import Dict, Optional
 
 import torch
+
+def _get_accel_type():
+    try:
+        import torch_npu
+        if torch.npu.is_available():
+            return "npu"
+    except ImportError:
+        pass
+    if torch.cuda.is_available():
+        return "cuda"
+    return "cpu"
 from sam3.logger import get_logger
 from sam3.model.sam3_base_predictor import Sam3BasePredictor
 
@@ -45,10 +56,10 @@ class Sam3MultiplexVideoPredictor(Sam3BasePredictor):
         self.async_loading_frames = async_loading_frames
 
         # turn on tfloat32 for Ampere GPUs
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.allow_tf32 = True
-        # use bfloat16 inference for Flash Attention kernel
-        self.bf16_context = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+        if torch.cuda.is_available():
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+        self.bf16_context = torch.autocast(device_type=_get_accel_type(), dtype=torch.bfloat16)
         self.bf16_context.__enter__()
 
         if warm_up:
