@@ -17,6 +17,27 @@ def _do_matching(cost, repeats=1, return_tgt_indices=False, do_filtering=False):
     if repeats > 1:
         cost = np.tile(cost, (1, repeats))
 
+    # Guard against NaN/Inf in cost matrix with diagnostics
+    if not np.all(np.isfinite(cost)):
+        n_nan = int(np.sum(np.isnan(cost)))
+        n_inf = int(np.sum(np.isinf(cost)))
+        # Find which rows have issues
+        bad_rows = np.where(~np.all(np.isfinite(cost), axis=1))[0]
+        bad_cols = np.where(~np.all(np.isfinite(cost), axis=0))[0]
+        print(f'[matcher] WARNING: cost matrix has {n_nan} NaN + {n_inf} Inf entries')
+        print(f'[matcher]   bad query rows: {bad_rows[:10]} (showing first 10)')
+        print(f'[matcher]   bad target cols: {bad_cols[:10]} (showing first 10)')
+        # Sample some bad values for inspection
+        if len(bad_rows) > 0:
+            r = bad_rows[0]
+            row = cost[r]
+            print(f'[matcher]   row {r} sample: min={np.nanmin(row)}, max={np.nanmax(row)}')
+            if np.any(np.isnan(row)):
+                print(f'[matcher]   row {r} has NaN at targets: {np.where(np.isnan(row))[0]}')
+            if np.any(np.isinf(row)):
+                print(f'[matcher]   row {r} has Inf at targets: {np.where(np.isinf(row))[0]}')
+        cost = np.nan_to_num(cost, nan=1e8, posinf=1e8, neginf=-1e8)
+
     i, j = linear_sum_assignment(cost)
     if do_filtering:
         # filter out invalid entries (i.e. those with cost > 1e8)
