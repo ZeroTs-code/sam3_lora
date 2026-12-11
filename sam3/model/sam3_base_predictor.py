@@ -17,6 +17,18 @@ from typing import Dict, List, Optional
 import torch
 from sam3.logger import get_logger
 
+def _get_accel_type():
+    try:
+        import torch_npu
+        if torch.npu.is_available():
+            return "npu"
+    except ImportError:
+        pass
+    if torch.cuda.is_available():
+        return "cuda"
+    return "cpu"
+
+
 logger = get_logger(__name__)
 
 # torch.cuda.empty_cache() forces a CUDA synchronization that stalls all
@@ -223,7 +235,7 @@ class Sam3BasePredictor:
         valid_params = set(sig.parameters.keys())
         filtered_kwargs = {k: v for k, v in kwargs.items() if k in valid_params}
 
-        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        with torch.autocast(device_type=_get_accel_type(), dtype=torch.bfloat16):
             frame_idx, outputs = self.model.add_prompt(**filtered_kwargs)
         return {"frame_index": frame_idx, "outputs": outputs}
 
@@ -243,7 +255,7 @@ class Sam3BasePredictor:
                 "no `add_tracker_new_mask`. Use a point or box prompt instead."
             )
         mask_tensor = torch.as_tensor(mask, dtype=torch.bool)
-        with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+        with torch.autocast(device_type=_get_accel_type(), dtype=torch.bfloat16):
             result_frame, outputs = self.model.add_tracker_new_mask(
                 inference_state=inference_state,
                 frame_idx=frame_idx,

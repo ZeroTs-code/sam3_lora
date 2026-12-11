@@ -6,7 +6,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from numpy.typing import NDArray
-from sam3.model.edt import edt_triton
+try:
+    from sam3.model.edt import edt_triton
+except ImportError:
+    from sam3.model.edt_npu import edt_triton
 
 
 def sample_box_points(

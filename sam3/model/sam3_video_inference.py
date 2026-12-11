@@ -11,6 +11,16 @@ import torch.distributed as dist
 import torch.nn.functional as F
 from sam3 import perflib
 from sam3.logger import get_logger
+from sam3.compat import get_device_type_for_autocast
+
+
+def _npu_autocast(dtype=torch.bfloat16):
+    def decorator(func):
+        def wrapper(*args, **kwargs):
+            with torch.autocast(device_type=get_device_type_for_autocast(), dtype=dtype):
+                return func(*args, **kwargs)
+        return wrapper
+    return decorator
 from sam3.model.act_ckpt_utils import clone_output_wrapper
 from sam3.model.box_ops import box_xywh_to_cxcywh, box_xyxy_to_xywh
 from sam3.model.data_misc import BatchedDatapoint, convert_my_tensors, FindStage
@@ -798,7 +808,7 @@ class Sam3VideoInference(Sam3VideoBase):
         return inference_state
 
     @torch.inference_mode()
-    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    @_npu_autocast()
     def warm_up_compilation(self):
         """
         Warm up the model by running a dummy inference to compile the model. This is
@@ -807,7 +817,7 @@ class Sam3VideoInference(Sam3VideoBase):
         if not self.compile_model:
             return
         self._warm_up_complete = False
-        if self.device.type != "cuda":
+        if self.device.type not in ("cuda", "npu"):
             raise RuntimeError(
                 f"The model must be on CUDA for warm-up compilation, got {self.device=}."
             )
@@ -906,7 +916,7 @@ class Sam3VideoInference(Sam3VideoBase):
         )
         return frame_idx, self._postprocess_output(inference_state, out)
 
-    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    @_npu_autocast()
     def forward(self, input: BatchedDatapoint, is_inference: bool = False):
         """This method is only used for benchmark eval (not used in the demo)."""
         # set the model to single GPU for benchmark evaluation (to be compatible with trainer)

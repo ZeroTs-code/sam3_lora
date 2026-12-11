@@ -9,6 +9,16 @@ from sam3.model.data_misc import NestedTensor
 from sam3.model.io_utils import load_video_frames
 from sam3.model.multiplex_utils import MultiplexState
 from sam3.model.sam3_tracker_utils import fill_holes_in_mask_scores
+from sam3.compat import get_device_type_for_autocast
+
+
+def _npu_autocast(dtype=torch.bfloat16):
+    def decorator(func):
+        def wrapper(*args, **kwargs):
+            with torch.autocast(device_type=get_device_type_for_autocast(), dtype=dtype):
+                return func(*args, **kwargs)
+        return wrapper
+    return decorator
 from sam3.model.video_tracking_multiplex import (
     concat_points,
     NO_OBJ_SCORE,
@@ -3202,7 +3212,7 @@ class VideoTrackingMultiplexDemo(VideoTrackingDynamicMultiplex):
                 obj_output_dict["non_cond_frame_outputs"].pop(t, None)
 
     @torch.inference_mode()
-    @torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+    @_npu_autocast()
     def warm_up_compilation(
         self, offload_video_to_cpu=False, offload_state_to_cpu=False
     ):
